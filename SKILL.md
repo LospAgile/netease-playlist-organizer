@@ -27,7 +27,7 @@ description: >-
 
 ### 1. 准备运行环境
 
-在 Skill 根目录检查 `.venv`，如未创建则初始化并安装 [requirements.txt](./requirements.txt)（若官方 PyPI 超时，可加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`）：
+在 Skill 根目录检查 `.venv` 及其核心依赖；若不存在或依赖不完整，则初始化并安装 [requirements.txt](./requirements.txt)（若官方 PyPI 超时，可加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`）：
 
 ```bash
 # Windows (PowerShell)
@@ -41,25 +41,33 @@ python3 -m venv .venv
 
 ### 2. 拉取并分析歌单
 
-获取用户的网易云歌单分享链接或歌单 ID，运行 [analyze_playlist.py](./scripts/analyze_playlist.py)：
+获取用户的网易云歌单分享链接（含 `163cn.tv` 短链）或歌单 ID，使用 `.venv` 内的 Python 运行 [analyze_playlist.py](./scripts/analyze_playlist.py)：
 
 ```bash
-python scripts/analyze_playlist.py "https://music.163.com/playlist?id=<PLAYLIST_ID>"
+# Windows (PowerShell)
+.\.venv\Scripts\python.exe scripts/analyze_playlist.py "https://music.163.com/playlist?id=<PLAYLIST_ID>"
+
+# macOS / Linux
+./.venv/bin/python scripts/analyze_playlist.py "https://music.163.com/playlist?id=<PLAYLIST_ID>"
 ```
 
 脚本会拉取全部曲目元数据、对港乐及双语曲目补齐歌词特征、完成语种/情绪/曲风/场景标注，并输出统计结果。根据真实数据向用户汇报歌单构成，再确认分类偏好。
 
 如果用户的红心歌单设为私密导致未登录时拉取为空，直接跳到第 3 步启动本地页面，让用户先在页面右上角登录，再点“一键导入我的「我喜欢的音乐」”。
 
-### 3. 启动本地网页控制台
+### 3. 后台启动本地网页控制台
 
-运行 [run.py](./run.py) 启动本地页面（默认 `http://127.0.0.1:8765`，可用 `--port` 改端口，`--no-browser` 禁止自动弹浏览器）：
+作为 Agent 启动 [run.py](./run.py) 时，请务必**以守护/后台进程方式启动并加上 `--no-browser`**，避免阻塞当前终端交互（默认监听 `127.0.0.1:8765`，被占用会自动顺延）：
 
 ```bash
-python run.py --port 8765
+# Windows (PowerShell，建议通过后台任务启动)
+.\.venv\Scripts\python.exe run.py --port 8765 --no-browser
+
+# macOS / Linux（建议后台运行）
+./.venv/bin/python run.py --port 8765 --no-browser &
 ```
 
-用户在浏览器打开页面后可以：
+启动后请求 `GET http://127.0.0.1:8765/api/overview`（或实际顺延后的端口）确认服务已就绪，再将地址提供给用户。用户在浏览器打开页面后可以：
 - 查看 5 个固定大类，或通过语种、情绪、曲风、场景筛选面板组合找歌，并手动修改锁定单曲标签。
 - 通过新版 `type=3` 扫码或粘贴 `MUSIC_U` Cookie 登录网易云。
 - 预览差异后增量同步 5 个固定隐私歌单，或把任意筛选组合新建为独立歌单 / 覆写刷新“· 随心听”隐私歌单。
@@ -67,7 +75,7 @@ python run.py --port 8765
 ## 注意事项
 
 1. 不要修改或删除用户原本的“我喜欢的音乐”（`specialType == 5`）。
-2. 登录凭证仅保存在本地 `data/session.json`，可选的 LLM API Key 仅保存在 `config/llm_config.json`，不要输出或提交到版本库。
-3. 启动后可请求 `GET http://127.0.0.1:8765/api/overview` 确认服务与曲目数正常。
+2. 登录凭证仅保存在本地 `data/session.json`，可选的 LLM API Key 仅保存在 `config/llm_config.json`，运行时配置保存在 `data/buckets_config.json`（不修改 Git 跟踪的 `config/buckets.json`）。
+3. 网易云请求默认不走系统代理（免疫 SOCKS5 代理报错与海外节点风控）；如需显式走环境代理，可设置环境变量 `NETEASE_USE_ENV_PROXY=1`。
 
 更多架构和扩展说明见 [architecture.md](./references/architecture.md)。
