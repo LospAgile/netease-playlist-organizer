@@ -553,7 +553,7 @@
           <span id="plTitle">我喜欢的音乐</span>
           <span class="badge" id="plMeta">加载中...</span>
         </h1>
-        <p class="subtitle">固定 5 大克制歌单（保主页干净）+ 下方多维自由组合筛选（随心切「· 随心听」隐私歌单）</p>
+        <p class="subtitle">固定 5 个简洁大类保持主页干净，下方可按语种、情绪、曲风自由组合找歌</p>
       </div>
       <div class="actions">
         <div id="accountArea"></div>
@@ -565,9 +565,9 @@
 
     <!-- 首次使用空状态新手引导卡片（未导入歌单时显示） -->
     <div id="onboardingCard" style="display:none;background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:32px 28px;margin-bottom:22px;box-shadow:var(--shadow);text-align:center;">
-      <h2 style="margin:0 0 8px;font-size:20px;">欢迎使用歌单自动整理器</h2>
+      <h2 style="margin:0 0 8px;font-size:20px;">导入你的网易云歌单</h2>
       <p style="margin:0 auto 20px;max-width:560px;font-size:13.5px;color:var(--muted);">
-        自动将庞杂的「我喜欢的音乐」按 <strong>语种 · 情绪氛围 · 曲风 · 场景</strong> 四维精准分类，支持多维自由组合筛选，并一键安全增量同步为网易云隐私歌单（主页零打扰）。
+        按语种、情绪、曲风和场景把红心歌单理清楚，支持自由组合筛选，并同步为网易云隐私歌单，不弄乱个人主页。
       </p>
       <div style="display:flex;gap:10px;max-width:560px;margin:0 auto 14px;flex-wrap:wrap;justify-content:center;">
         <input id="onboardInput" class="search-input" style="max-width:none;flex:1;min-width:240px;" placeholder="粘贴你的网易云歌单分享链接或歌单 ID..." />
@@ -588,30 +588,30 @@
     <div class="dist-bar" id="distBar"></div>
     <div class="buckets-grid" id="bucketsGrid"></div>
 
-    <!-- 多维胶囊组合筛选器（参考图同款交互） -->
+    <!-- 多维胶囊组合筛选器 -->
     <div class="filter-bar-card">
       <div class="facet-triggers">
         <div class="facet-trigger" id="trig-language" onclick="openFacetModal('language')">
-          <span>🌐 语种 <span class="dim-val" id="val-language">全部</span></span>
+          <span>语种 <span class="dim-val" id="val-language">全部</span></span>
           <span class="chev">▾</span>
         </div>
         <div class="facet-trigger" id="trig-mood" onclick="openFacetModal('mood')">
-          <span>✨ 情绪氛围 <span class="dim-val" id="val-mood">全部</span></span>
+          <span>情绪 <span class="dim-val" id="val-mood">全部</span></span>
           <span class="chev">▾</span>
         </div>
         <div class="facet-trigger" id="trig-genre" onclick="openFacetModal('genre')">
-          <span>🎸 曲风 <span class="dim-val" id="val-genre">全部</span></span>
+          <span>曲风 <span class="dim-val" id="val-genre">全部</span></span>
           <span class="chev">▾</span>
         </div>
         <div class="facet-trigger" id="trig-tag" onclick="openFacetModal('tag')">
-          <span>🎬 场景与年代 <span class="dim-val" id="val-tag">全部</span></span>
+          <span>场景与年代 <span class="dim-val" id="val-tag">全部</span></span>
           <span class="chev">▾</span>
         </div>
       </div>
 
       <div class="quick-presets">
         <div class="preset-pills">
-          <span>灵感速切：</span>
+          <span>常用组合：</span>
           <span class="preset-pill" onclick="applyPreset({language:'韩语', mood:'活泼轻快'})">韩语 · 活泼轻快</span>
           <span class="preset-pill" onclick="applyPreset({language:'国语', mood:'活泼轻快'})">中文 · 活泼轻快</span>
           <span class="preset-pill" onclick="applyPreset({language:'粤语', mood:'深情伤感'})">粤语 · 深情伤感</span>
@@ -737,8 +737,8 @@
         <div class="field">
           <label>同步方式</label>
           <select id="customSyncMode" onchange="onCustomModeChange()">
-            <option value="replace">原地刷新单一「· 随心听」隐私歌单（强烈推荐：永远只占 1 个歌单槽位，主页绝不花哨）</option>
-            <option value="append">按当前组合名称新建/更新独立隐私歌单</option>
+            <option value="replace">覆写刷新「· 随心听」隐私歌单（始终只占 1 个歌单位置，不弄乱主页）</option>
+            <option value="append">按当前组合名称新建/更新独立歌单</option>
           </select>
         </div>
         <div class="field">
@@ -767,18 +767,18 @@
       <div class="modal-body">
         <div style="display:flex;gap:8px;margin-bottom:14px;">
           <button id="tabQrBtn" class="btn-warm" style="flex:1;justify-content:center;" onclick="switchLoginTab('qr')">手机扫码登录</button>
-          <button id="tabCookieBtn" style="flex:1;justify-content:center;" onclick="switchLoginTab('cookie')">Cookie 直连（防风控推荐）</button>
+          <button id="tabCookieBtn" style="flex:1;justify-content:center;" onclick="switchLoginTab('cookie')">Cookie 登录</button>
         </div>
 
         <div id="loginTabQr" class="qr-box">
           <div class="qr-svg" id="qrSvgWrap">加载二维码...</div>
           <p id="qrStatusText" style="margin:14px 0 4px;font-weight:600;font-size:14px;">请打开手机网易云音乐 App 扫一扫</p>
-          <p id="qrSubHint" style="margin:0;font-size:12px;color:var(--muted);">如遇网易云安全风控（8821），请直接切到右侧「Cookie 直连」100% 秒登。</p>
+          <p id="qrSubHint" style="margin:0;font-size:12px;color:var(--muted);">如果扫码触发网易云 8821 风控，切到右侧用 Cookie 登录即可。</p>
         </div>
 
         <div id="loginTabCookie" style="display:none;">
           <div style="background:#fafbfc;border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--muted);margin-bottom:12px;">
-            <strong style="color:var(--text);">3 步获取（零风控、仅存于你本机）：</strong><br/>
+            <strong style="color:var(--text);">获取方式（凭证只保存在你本机）：</strong><br/>
             1. 浏览器打开 <a href="https://music.163.com" target="_blank" style="color:var(--warm-text);">music.163.com</a> 并登录你的账号<br/>
             2. 按 <code>F12</code> → 顶部点 <strong>Application (应用)</strong> → 左侧 <strong>Cookies</strong> → <code>https://music.163.com</code><br/>
             3. 双击复制 <strong><code>MUSIC_U</code></strong> 的值（或整段 Cookie）粘贴到下方即可
