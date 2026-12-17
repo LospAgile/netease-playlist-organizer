@@ -1,6 +1,28 @@
 # -*- coding: utf-8 -*-
-"""音乐歌手风格、精细语种（国/粤/英/日/韩/闽南/法/西等）与情绪氛围知识库。"""
+"""音乐歌手风格、精细语种（国/粤/英/日/韩/闽南/法/西/无歌词等）与情绪氛围知识库。"""
+from __future__ import annotations
+
 import re
+
+# ---------- 合法枚举集合（用于 LLM 返回值强校验，防止前端筛选器分裂） ----------
+VALID_LANGUAGES = (
+    "国语", "英语", "粤语", "韩语", "日语", "闽南语", "法语", "西班牙语", "泰语", "无歌词", "其他外语"
+)
+VALID_MOODS = ("活泼轻快", "抒情治愈", "松弛慵懒", "深情伤感", "燃向提神")
+VALID_GENRES = (
+    "流行", "民谣与独立", "R&B与律动", "摇滚与乐队", "乡村与原声",
+    "舞曲与K-Pop", "爵士与拉丁香颂", "古风与国风", "纯音乐与器乐"
+)
+
+# 常见 LLM 同义词规范化映射
+LANGUAGE_ALIASES = {
+    "中文": "国语", "华语": "国语", "普通话": "国语", "Mandarin": "国语",
+    "英文": "英语", "English": "英语",
+    "广东话": "粤语", "Cantonese": "粤语",
+    "台语": "闽南语", "河洛语": "闽南语",
+    "韩文": "韩语", "日文": "日语", "西语": "西班牙语",
+    "纯音乐": "无歌词", "器乐": "无歌词", "Instrumental": "无歌词",
+}
 
 # ---------- 粤语识别 ----------
 CANTONESE_LYRIC_CHARS = re.compile(r"[嘅喺咗佢唔咁乜嘢睇搵冇嚟啲㗎咩噃係]")
@@ -46,46 +68,87 @@ CANTONESE_TITLE_RE = re.compile(
     r"(粤语|\(粤\)|廣東|富士山下|浮夸|K歌之王|单车|夕阳无限好|最佳损友|葡萄成熟时|倾城|红日|护花使者|月半小夜曲|喜帖街|囍帖街|钟无艳|小城大事|可惜我是水瓶座|少女的祈祷|再见二丁目|处处吻|野孩子|终身美丽|默契|煞科|爱与诚|爱得太迟|必杀技|劲歌金曲|千千阙歌|飘雪|人生何处不相逢|海阔天空|光辉岁月|喜欢你|真的爱你|情人|冷雨夜|不再犹豫|一生何求|偏偏喜欢你|涟漪|分分钟需要你|男儿当自强|敢爱敢做|千亿个夜晚|一生中最爱|水中花|讲不出再见|爱在深秋|雾之恋|半梦半醒|忘情森巴舞|遥远的她|每天爱你多一些|只想一生跟你走|李香兰|饿狼传说|头发乱了|爱是永恒|暗涌|暧昧|偿还|执迷不悔|冷战|爱与痛的边缘|约定|邮差|给自己的情书|无赖|闭目入神|相依为命|献世|犯贱|乱世巨星|七友|酷爱|樱花树下|春秋|青春常驻|百年树木|骚灵情歌|罗生门|耿耿于怀|念念不忘|陀飞轮|苦瓜|一丝不挂|无人之境|沙龙|于心有愧|七百年后|人来人往|明年今日|Shall We Talk|打回原形|大开眼戒|落花流水|不如不见|黑择明|白玫瑰|裙下之臣|时代巨轮|岁月如歌|十面埋伏|防不胜防|绵绵|天下无双|与我常在|我的快乐时代|黄金时代|幸福摩天轮|每一个明天|今日|阿牛|阿士匹灵|低等动物|活着多好|孤儿仔|热岛小夜曲|花花宇宙|大日子|失忆周末|谁愿放手|前所未见|阁楼|临走前吻我|电灯胆|好好恋爱|他不准我哭|好心分手|三角志|垃圾|绝|奇洛李维斯的回信|给十年后的我|男孩像你|小玩意|灰色|倾斜|野花|依然|滴汗|假如让你吻下去|心野夜|再见悲哀|大哥|就算世界无童话|离家出走|心乱如麻|杂技|街灯晚餐|验伤|唯独你是不可取替|烂泥|男人最痛|越吻越伤心|老派约会之必要|银河修理员|神奇的糊涂魔药|一人之境|记忆棉|漫步人生路|上海滩|铁血丹心|世间始终你好|万水千山总是情|旧情绵绵|分手总要在雨天|蓝雨|太阳星辰|情已逝|丝丝记忆|月半弯|还是觉得你最好|爱火花|真情流露|怎么舍得你|你的名字我的姓氏|不老的传说|这么近那么远|有个人|天下太平|碌卡|我们万岁|任我行|时光倒流二十年|今天只做一件事|重口味|重头开始|不来也不去|难得有情人|我的亲爱|半点心|弥敦道|初初|灰姑娘|南瓜车|勇|我是羊|自由行|稀客|只谈风月不谈恋爱|到此为止|男左女右|合久必婚|宏愿|够钟|人非草木|你瞒我瞒|相爱很难|17岁|失恋|高山低谷|不能成情人|恋爱为何物|天空没有极限|想听)"
 )
 
-# ---------- 闽南语 / 台语识别 ----------
-MINNAN_TITLE_RE = re.compile(
-    r"(闽南|台语|蚵仔面线|志明与春娇|憨人|垃圾车|轧车|心中无别人|好不好|出头天|浪子回头|浪流连|爱情你比我想的阁较伟大|世界第一等|爱拼才会赢|家后|追追追|欢喜就好|酒后的心声|鼓声若响|向前走|树枝孤鸟|煞到你|鱼仔|明仔载|无眠|你啊你啊|俗女|望春风|天黑黑|雨夜花|思慕的人|旧情绵绵|车站|海海人生|人生的歌)"
+# ---------- 纯音乐 / 器乐精准识别 ----------
+INSTRUMENTAL_ARTISTS = {
+    "Yiruma", "李闰珉", "Johann Pachelbel", "Pachelbel", "久石让", "Joe Hisaishi",
+    "坂本龙一", "Ryuichi Sakamoto", "Richard Clayderman", "理查德·克莱德曼",
+    "Bandari", "班得瑞", "Ludovico Einaudi", "Max Richter", "Yanni", "雅尼",
+    "Secret Garden", "神秘园", "Kenny G", "押尾光太郎", "押尾コータロー", "岸部真明",
+    "DEPAPEPE", "V.K克", "林海", "文武贝", "陈致逸", "HOYO-MiX", "Thomas Bergersen",
+    "Two Steps From Hell", "Hans Zimmer", "Kevin Kern", "George Winston", "Brian Crain",
+    "David Nevue", "The Piano Guys", "2CELLOS", "Lindsey Stirling", "Maksim", "马克西姆",
+    "Ayasa", "宗次郎", "喜多郎", "神思者", "DJ OKAWARI", "Nujabes", "石进", "昼夜",
+    "Chopin", "Beethoven", "Mozart", "Bach", "Debussy", "Tchaikovsky", "Vivaldi",
+    "Brian Tyler", "Ramin Djawadi", "Howard Shore", "John Williams", "Ennio Morricone"
+}
+INSTRUMENTAL_ARTISTS_LOWER = {a.lower() for a in INSTRUMENTAL_ARTISTS}
+
+INSTRUMENTAL_TITLE_RE = re.compile(
+    r"(纯音乐|Instrumental|River Flows in You|Kiss the Rain|Canon in D|\bPachelbel\b|卡农|梦中的婚礼|秋日私语|克罗地亚狂想曲|夜的钢琴曲|Merry Christmas Mr\.?\s*Lawrence|Sonata|Nocturne|Prelude|Symphony|Concerto|Etude|Waltz in|Op\.\s*\d+|BWV\s*\d+|Piano Solo|Guitar Solo|伴奏版|钢琴版)",
+    re.I,
 )
 
-# ---------- 法语 / 西班牙语 / 泰语 / 欧美其他 ----------
+# ---------- 闽南语 / 台语识别（去除会误伤经典国语歌的宽泛词） ----------
+MINNAN_TITLE_RE = re.compile(
+    r"(闽南语|台语版|蚵仔面线|志明与春娇|憨人|垃圾车|轧车|心中无别人|出头天|浪子回头|浪流连|爱情你比我想的阁较伟大|世界第一等|爱拼才会赢|家后|追追追|欢喜就好|酒后的心声|鼓声若响|向前走|树枝孤鸟|煞到你|鱼仔|明仔载|无眠|你啊你啊|雨夜花|思慕的人|海海人生|人生的歌)"
+)
+
+# 使用英文/拼音艺名的华语歌手（避免纯数字/英文歌名时被误判进欧美外语）
+CHINESE_ENGLISH_NAME_ARTISTS = {
+    "TizzyT", "Tizzy T", "GAI", "MC HotDog", "Jony J", "Capper", "KnowKnow", "Ty.",
+    "ØZI", "Karencici", "9m88", "AGA", "Gareth.T", "BY2", "By2", "S.H.E", "Jam",
+    "Higher Brothers", "Masiwei", "Psy.P", "Melo", "DZKnow", "VAVA", "VaVa", "Vinida",
+    "Lexie Liu", "C-BLOCK", "Dough-Boy", "Step.jad", "J.Sheon", "Namewee", "Bii",
+    "OSN", "Marz23", "Kafe.Hu", "AR", "Boi!", "PACT", "AIR", "Tia Ray", "TIA RAY",
+    "G.E.M.", "JJ Lin", "Jay Chou", "Eason Chan", "Khalil Fong", "David Tao",
+    "K.D", "F.I.R.", "A-Lin", "LBI利比", "en", "Zyboy忠宇"
+}
+CHINESE_ENGLISH_NAME_LOWER = {a.lower() for a in CHINESE_ENGLISH_NAME_ARTISTS}
+
+# ---------- 法语 / 西班牙语 / 泰语 ----------
+# 仅收录主要输出法语的艺人（Céline Dion 等大量英文歌的双语艺人改由歌词/法语标题判定）
 FRENCH_ARTISTS = {
-    "Carla Bruni", "Thomas Fersen", "Joe Dassin", "Stromae", "Indila", "Zaz",
-    "Joyce Jonathan", "Alizée", "Édith Piaf", "Céline Dion", "Mylène Farmer",
+    "Thomas Fersen", "Joe Dassin", "Stromae", "Indila", "Zaz",
+    "Joyce Jonathan", "Alizée", "Édith Piaf", "Mylène Farmer",
     "Angèle", "Pomme", "Louane", "Yann Tiersen", "Keren Ann", "Clémentine",
-    "Camille", "Stacey Kent", "Coralie Clément", "Benjamin Biolay", "Hélène"
+    "Camille", "Coralie Clément", "Benjamin Biolay", "Hélène"
 }
 FRENCH_ARTISTS_LOWER = {a.lower() for a in FRENCH_ARTISTS}
-FRENCH_TITLE_RE = re.compile(r"(Champs-Élysées|Je t'aime|La Vie En Rose|Sous le ciel|Non, je ne|L'amour|C'est|À |É|È|Ê|Ç|Œ|Félix|Pour |Avec |Dans |Mon |Ma |Mes )", re.I)
+FRENCH_TITLE_RE = re.compile(
+    r"(Champs-Élysées|Je t'aime|La Vie En Rose|Sous le ciel|Non, je ne|L'amour|C'est|Félix|\bPour\b|\bAvec\b|\bDans\b|\bMon\b|\bMa\b|\bMes\b|\bLes\b|\bDes\b|\bUne\b)",
+    re.I,
+)
 
+# 仅收录主要输出西语的艺人（Shakira / Camila Cabello 等大量英文歌艺人改由歌词/西语标题判定）
 SPANISH_ARTISTS = {
-    "Álvaro Soler", "Sebastián Yatra", "Luis Fonsi", "Shakira", "Enrique Iglesias",
+    "Álvaro Soler", "Sebastián Yatra", "Luis Fonsi", "Enrique Iglesias",
     "Maluma", "J Balvin", "Bad Bunny", "Daddy Yankee", "Ricky Martin", "Marc Anthony",
     "Rosalía", "Morat", "Jesse & Joy", "Reik", "Camilo", "Karol G", "Becky G",
     "Gipsy Kings", "Julio Iglesias", "Juanes", "Nicky Jam", "Ozuna"
 }
 SPANISH_ARTISTS_LOWER = {a.lower() for a in SPANISH_ARTISTS}
-SPANISH_TITLE_RE = re.compile(r"(ñ|¡|¿|\bEl Camino\b|\bSofia\b|\bLa Cintura\b|\bUn Año\b|\bDespacito\b|\bCorazón\b|\bAmor\b|\bBaila\b|\bVivir\b|\bContigo\b|\bMañana\b|\bSin Ti\b)", re.I)
+SPANISH_TITLE_RE = re.compile(
+    r"(ñ|¡|¿|\bEl Camino\b|\bSofia\b|\bLa Cintura\b|\bUn Año\b|\bDespacito\b|\bCorazón\b|\bAmor\b|\bBaila\b|\bVivir\b|\bContigo\b|\bMañana\b|\bSin Ti\b|\bLa Bicicleta\b|\bChantaje\b)",
+    re.I,
+)
 
 THAI_RE = re.compile(r"[\u0e00-\u0e7f]")
 
 # ---------- 韩语 ----------
 KPOP_UPBEAT_ARTISTS = {
     "TWICE", "Apink", "T-ara", "T-ARA", "MOMOLAND", "BESTie", "BLACKPINK", "BTS",
-    "EXO", "BIGBANG", "少女时代", "Girls' Generation", "Red Velvet", "GFRIEND",
-    "MAMAMOO", "OH MY GIRL", "ITZY", "aespa", "NewJeans", "IVE", "LE SSERAFIM",
-    "(G)I-DLE", "PSY", "Super Junior", "2NE1", "Wonder Girls", "KARA", "SISTAR",
-    "AOA", "EXID", "miss A", "f(x)", "4Minute", "SHINee", "CNBLUE", "FTISLAND",
-    "DAY6", "SEVENTEEN", "NCT", "WINNER", "iKON", "ZICO", "朴宰范", "Jay Park",
-    "宣美", "SUNMI", "泫雅", "HyunA", "请夏", "CHUNG HA", "华莎", "JENNIE",
-    "LISA", "S.E.S.", "Fin.K.L", "Brown Eyed Girls", "After School", "Orange Caramel",
-    "Nine Muses", "Lovelyz", "WJSN", "fromis_9", "IZ*ONE", "STAYC", "FIFTY FIFTY",
-    "ILLIT", "BABYMONSTER", "NMIXX", "Girl's Day", "Secret", "Rainbow", "Crayon Pop",
-    "Loco", "Crush", "Zion.T", "DEAN", "Rain", "BoA", "东方神起", "2PM", "B1A4",
-    "INFINITE", "BEAST", "Highlight", "GOT7", "MONSTA X", "Stray Kids", "TXT", "ENHYPEN"
+    "EXO", "BIGBANG", "G-DRAGON", "GD", "权志龙", "TAEYANG", "太阳", "少女时代",
+    "Girls' Generation", "Red Velvet", "GFRIEND", "MAMAMOO", "OH MY GIRL", "ITZY",
+    "aespa", "NewJeans", "IVE", "LE SSERAFIM", "(G)I-DLE", "PSY", "Super Junior",
+    "2NE1", "Wonder Girls", "KARA", "SISTAR", "AOA", "EXID", "miss A", "f(x)",
+    "4Minute", "SHINee", "CNBLUE", "FTISLAND", "DAY6", "SEVENTEEN", "NCT", "WINNER",
+    "iKON", "ZICO", "朴宰范", "Jay Park", "宣美", "SUNMI", "泫雅", "HyunA", "请夏",
+    "CHUNG HA", "华莎", "JENNIE", "LISA", "ROSÉ", "JISOO", "S.E.S.", "Fin.K.L",
+    "Brown Eyed Girls", "After School", "Orange Caramel", "Nine Muses", "Lovelyz",
+    "WJSN", "fromis_9", "IZ*ONE", "STAYC", "FIFTY FIFTY", "ILLIT", "BABYMONSTER",
+    "NMIXX", "Girl's Day", "Secret", "Rainbow", "Crayon Pop", "Loco", "Crush",
+    "Zion.T", "DEAN", "Rain", "BoA", "东方神起", "2PM", "B1A4", "INFINITE",
+    "BEAST", "Highlight", "GOT7", "MONSTA X", "Stray Kids", "TXT", "ENHYPEN"
 }
 KPOP_UPBEAT_LOWER = {a.lower() for a in KPOP_UPBEAT_ARTISTS}
 
@@ -97,7 +160,7 @@ KR_BALLAD_ARTISTS = {
     "Roy Kim", "Eddy Kim", "Paul Kim", "郑承焕", "朴孝信", "成始璄", "张凡俊",
     "Busker Busker", "李遐怡", "LEE HI", "白艺潾", "Yerin Baek", "Sondia", "K.Will",
     "SG Wannabe", "2AM", "金娜英", "Ben", "MeloMance", "J_ust", "JANNABI", "잔나비",
-    "权珍雅", "郑恩地", "ROSÉ", "JISOO"
+    "权珍雅", "郑恩地"
 }
 KR_BALLAD_LOWER = {a.lower() for a in KR_BALLAD_ARTISTS}
 
@@ -109,14 +172,14 @@ JP_ARTISTS = {
     "藤井 風", "Vaundy", "优里", "あいみょん", "爱缪", "Aimyon", "ヨルシカ", "Yorushika",
     "ずっと真夜中でいいのに。", "ZUTOMAYO", "Ado", "Eve", "Mrs. GREEN APPLE", "back number",
     "ONE OK ROCK", "SEKAI NO OWARI", "岚", "ARASHI", "SMAP", "平井坚", "福山雅治",
-    "小田和正", "桑田佳祐", "玉置浩二", "安全地带", "德永英明", "谷村新司", "久石让",
-    "坂本龙一", "泽野弘之", "椎名林檎", "东京事变", "大冢爱", "西野加奈", "手嶌葵",
+    "小田和正", "桑田佳祐", "玉置浩二", "安全地带", "德永英明", "谷村新司",
+    "泽野弘之", "椎名林檎", "东京事变", "大冢爱", "西野加奈", "手嶌葵",
     "夏川里美", "Kiroro", "生物股长", "柚子", "可苦可乐", "Mr.Children", "Spitz",
     "BUMP OF CHICKEN", "中森明菜", "松田圣子", "山口百惠", "竹内玛莉亚", "山下达郎",
     "小野丽莎", "Lisa Ono", "花泽香菜", "初音ミク", "鹿乃", "锁那", "milet",
     "星野源", "秦基博", "平井大", "清水翔太", "JUJU", "MISIA", "YUI", "miwa",
-    "向井太一", "森山直太朗", "岡崎律子", "BEGIN", "木村弓", "Ayasa", "ビッケブランカ",
-    "伊藤サチコ", "majiko", "このきち", "火西肆", "DEPAPEPE"
+    "向井太一", "森山直太朗", "岡崎律子", "BEGIN", "木村弓", "ビッケブランカ",
+    "伊藤サチコ", "majiko", "このきち", "火西肆"
 }
 JP_ARTISTS_LOWER = {a.lower() for a in JP_ARTISTS}
 
@@ -170,12 +233,13 @@ RNB_GROOVE_ARTISTS = {
     "陶喆", "方大同", "王力宏", "潘玮柏", "袁娅维TIA RAY", "余佳运", "郭顶",
     "李玖哲", "曹格", "吴克群", "苏醒", "孙盛希", "周汤豪", "满舒克", "7JZ",
     "热狗", "MC HotDog", "顽童MJ116", "瘦子E.SO", "蛋堡", "国蛋", "Jony J",
-    "GAI周延", "艾热", "法老", "马思唯", "Higher Brothers", "谢帝", "王以太",
-    "派克特", "Tizzy T", "乃万", "姜云升", "沙一汀", "Capper", "KEY.L刘聪",
-    "盛宇", "小鬼-王琳凯", "KnowKnow", "ØZI", "高尔宣", "9m88", "Julia Wu 吴卓源",
-    "Karencici", "黄宣", "YELLOW黄宣", "胡彦斌", "杜德伟", "庾澄庆", "黄立行",
-    "李玟", "顺子", "萧亚轩", "蔡依林", "罗志祥", "BY2", "By2", "S.H.E", "南拳妈妈",
-    "青鸟飞鱼", "至上励合", "江映蓉", "张芸京", "温岚", "王心凌", "张韶涵", "林俊杰", "周杰伦",
+    "GAI周延", "GAI", "艾热", "法老", "马思唯", "Masiwei", "Higher Brothers",
+    "谢帝", "王以太", "派克特", "Tizzy T", "TizzyT", "乃万", "姜云升", "沙一汀",
+    "Capper", "KEY.L刘聪", "盛宇", "小鬼-王琳凯", "KnowKnow", "Ty.", "ØZI",
+    "高尔宣", "9m88", "Julia Wu 吴卓源", "Karencici", "黄宣", "YELLOW黄宣",
+    "胡彦斌", "杜德伟", "庾澄庆", "黄立行", "李玟", "顺子", "萧亚轩", "蔡依林",
+    "罗志祥", "BY2", "By2", "S.H.E", "南拳妈妈", "青鸟飞鱼", "至上励合", "江映蓉",
+    "张芸京", "温岚", "王心凌", "张韶涵", "林俊杰", "周杰伦", "队长",
     "Bruno Mars", "Justin Timberlake", "Charlie Puth", "Keyshia Cole", "RAYE",
     "Able Heart", "Jessie J", "Meghan Trainor", "Lady Gaga", "Miley Cyrus",
     "Katy Perry", "Rihanna", "Beyoncé", "Dua Lipa", "The Weeknd", "Drake", "Post Malone",
@@ -226,7 +290,6 @@ MANDARIN_BALLAD_PRIORITY_ARTISTS = {
 }
 
 # ---------- 情绪/活力（Mood）核心特征库 ----------
-# 1. 活泼轻快：甜美、阳光、舞曲、轻快小调、俏皮节奏（解决“韩语活泼 / 中文活泼 / 欧美轻快”）
 LIVELY_ARTISTS = {
     "王心凌", "蔡依林", "S.H.E", "By2", "BY2", "潘玮柏", "卢广仲", "阿肆", "花粥",
     "大张伟", "旺福", "大嘴巴", "卓文萱", "元若蓝", "林依晨", "罗志祥", "草蜢",
@@ -234,13 +297,12 @@ LIVELY_ARTISTS = {
     "陶喆", "方大同", "王力宏", "杜德伟", "庾澄庆", "徐怀钰", "范晓萱", "梁咏琪",
     "郭静", "江语晨", "南拳妈妈", "至上励合", "江映蓉", "牛奶咖啡", "好妹妹",
     "魏如萱", "自然卷", "陈绮贞", "周杰伦", "汪苏泷", "许嵩",
-    # 韩语活泼（女团/轻快男团/甜美OST）
     "TWICE", "Apink", "T-ara", "T-ARA", "MOMOLAND", "BESTie", "少女时代",
     "Girls' Generation", "Red Velvet", "GFRIEND", "OH MY GIRL", "ITZY", "NewJeans",
     "IVE", "STAYC", "FIFTY FIFTY", "ILLIT", "SHINee", "Sunny Hill", "SS501",
     "Super Junior", "KARA", "SISTAR", "AOA", "EXID", "Crayon Pop", "Orange Caramel",
     "PSY", "Bol4", "脸红的思春期", "AKMU", "乐童音乐家", "Loco", "BIGBANG", "EXO",
-    # 欧美 & 日系 & 西语轻快活泼
+    "G-DRAGON", "GD", "权志龙", "ROSÉ", "BTS", "BLACKPINK",
     "Jason Mraz", "Lenka", "Colbie Caillat", "Mindy Gledhill", "Us The Duo",
     "Carly Rae Jepsen", "Bruno Mars", "Justin Timberlake", "Meghan Trainor",
     "Jessie J", "Katy Perry", "Dua Lipa", "S Club 7", "One Direction", "AJR",
@@ -251,11 +313,14 @@ LIVELY_ARTISTS = {
 LIVELY_ARTISTS_LOWER = {a.lower() for a in LIVELY_ARTISTS}
 
 UPBEAT_TITLE_RE = re.compile(
-    r"(Remix|DJ|Dance|Party|Funk|Disco|Happy|Lucky|Sunny|Summer|Sweet|Honey|Smile|Jump|Shake|Yes|Sexy|Roly|Chu|Darling|Boom|BUBIBU|뿜뿜|두근두근|爱你|睫毛弯弯|彩虹的微笑|DaDaDa|舞娘|日不落|看我72变|爱情三十六计|布拉格广场|大艺术家|精舞门|爱的主打歌|快乐崇拜|不得不爱|双人舞|爱啦啦|呆头鸟|甜甜的|告白气球|牛仔很忙|本草纲目|阳光宅男|麦芽糖|园游会|简单爱|可爱女人|不潮不用花钱|小酒窝|盖世英雄|花田错|心中的日月|改变自己|恋爱ing|私奔到月球|离开地球表面|派对动物|终结孤单|尬车|失恋阵线联盟|护花使者|红日|半点心|碌卡|我们万岁|重口味|恋爱为何物|处处吻|花花宇宙|大日子|失忆周末|小玩意|好好恋爱|找自己|小镇姑娘|爱很简单|就是爱你|爱我还是他|Susan说|春风吹|Love Song|Singalongsong|BB88|私奔|自由|爱我别走|干杯|小情歌|无与伦比的美丽|旅行的意义|鱼仔|早安晨之美|我在人民广场吃炸鸡|有点甜|小星星|一笑倾城|万有引力|心愿便利贴|恶作剧|非你莫属|专属天使|夏天的风|暖暖|宁夏|小手拉大手|燕尾蝶|第一天|绿光|神奇|欧若拉|素颜|有何不可|早安|快乐|甜蜜|开心|心跳|蹦迪|欢喜|糖果|泡泡)"
+    r"(Remix|DJ|Dance|Party|Funk|Disco|Happy|Lucky|Sunny|Summer|Sweet|Honey|Smile|Jump|Shake|Yes|Sexy|Roly|Chu|Darling|Boom|BUBIBU|뿜뿜|두근두근|APT\.|Dynamite|Waka Waka|爱你|睫毛弯弯|彩虹的微笑|DaDaDa|舞娘|日不落|看我72变|爱情三十六计|布拉格广场|大艺术家|精舞门|爱的主打歌|快乐崇拜|不得不爱|双人舞|爱啦啦|呆头鸟|甜甜的|告白气球|牛仔很忙|本草纲目|阳光宅男|麦芽糖|园游会|简单爱|可爱女人|不潮不用花钱|小酒窝|盖世英雄|花田错|心中的日月|改变自己|恋爱ing|私奔到月球|离开地球表面|派对动物|终结孤单|尬车|失恋阵线联盟|护花使者|红日|半点心|碌卡|我们万岁|重口味|恋爱为何物|处处吻|花花宇宙|大日子|失忆周末|小玩意|好好恋爱|找自己|小镇姑娘|爱很简单|就是爱你|爱我还是他|Susan说|春风吹|Love Song|Singalongsong|BB88|私奔|自由|爱我别走|干杯|小情歌|无与伦比的美丽|旅行的意义|鱼仔|早安晨之美|我在人民广场吃炸鸡|有点甜|小星星|一笑倾城|万有引力|心愿便利贴|恶作剧|非你莫属|专属天使|夏天的风|暖暖|宁夏|小手拉大手|燕尾蝶|第一天|绿光|神奇|欧若拉|素颜|有何不可|早安|快乐|甜蜜|开心|心跳|蹦迪|欢喜|糖果|泡泡)",
+    re.I,
 )
 
+# 仅保留明确的双字及以上伤感词组或特定经典伤感曲名（彻底移除过泛单字）
 SAD_TITLE_RE = re.compile(
-    r"(哭|泪|痛|伤|碎|分手|再见|离开|寂寞|孤独|遗憾|后悔|忘记|失去|失恋|悲伤|绝望|眼泪|心痛|难过|难舍|舍不得|错过|放手|不再|无法|无能为力|不值得|残忍|荒凉|灰|冷|雨|夜|孤单|委屈|沉默|体面|体谅|成全|淘汰|倒带|搁浅|说好的幸福呢|安静|晴天|枫|退后|最长的电影|可惜没如果|修炼爱情|她说|背对背拥抱|学不会|记得|消愁|像我这样的人|不染|借|牧马城市|人质|听海|剪爱|连名带姓|解脱|别找我麻烦|红色高跟鞋|空白格|达尔文|说谎|残酷月光|成全|浪费|兜圈|禁区|演员|丑八怪|绅士|你还要我怎样|刚刚好|认真的雪|年少有为|戒烟|李白|模特|不将就|匆匆那年|红豆|容易受伤的女人|执迷不悔|暗涌|暧昧|忽然之间|阴天|盛夏的果实|电台情歌|广岛之恋|慢慢喜欢你|当你老了|这世界那么多人|喜帖街|钟无艳|富士山下|最佳损友|十年|好久不见|不要说话|稳稳的幸福|阴天快乐|人来人往|于心有愧|七百年后|一丝不挂|浮夸|苦瓜|单车|沙龙|陀飞轮|K歌之王|不如不见|可惜我是水瓶座|少女的祈祷|再见二丁目|野孩子|小城大事|七友|好心分手|电灯胆|无赖|爱得太迟|必杀技|爱与诚|闭目入神|到此为止|你瞒我瞒|够钟|人非草木|只是太爱你|吻得太逼真|断点|情书|她来听我的演唱会|我真的受伤了|如果这都不算爱|一路上有你|遥远的她|李香兰|秋意浓|一生何求|偏偏喜欢你|千千阙歌|飘雪|人生何处不相逢|讲不出再见|一直很安静|寻人启事|小半|理想三旬|逝年|少年锦时|成都|南山南|安和桥|斑马|董小姐|莉莉安|Sad|Cry|Tear|Broken|Hurt|Alone|Lonely|Sorry|Goodbye|Gone|Lost|Pain|Die|Dead|End|Fade|Cold|Rain|Dark|Empty|Miss You|Someone You Loved|When You're Gone|Nothing's Gonna Change|Make You Feel|She Used To Be Mine|울컥|死|悲|哀|愁|叹|恨|离|别|断|残|落|暮|秋|冬)"
+    r"(眼泪|心痛|悲伤|绝望|分手|再见|离开|寂寞|孤独|遗憾|后悔|失去|失恋|难过|难舍|舍不得|错过|放手|无能为力|不值得|残忍|荒凉|孤单|委屈|体面|成全|淘汰|倒带|搁浅|说好的幸福呢|安静|退后|最长的电影|可惜没如果|修炼爱情|她说|背对背拥抱|学不会|消愁|像我这样的人|人质|听海|剪爱|连名带姓|解脱|空白格|达尔文|说谎|残酷月光|浪费|演员|丑八怪|你还要我怎样|认真的雪|年少有为|不将就|匆匆那年|红豆|容易受伤的女人|暗涌|暧昧|忽然之间|阴天|盛夏的果实|慢慢喜欢你|当你老了|这世界那么多人|喜帖街|囍帖街|钟无艳|富士山下|最佳损友|十年|好久不见|不要说话|阴天快乐|人来人往|于心有愧|七百年后|一丝不挂|浮夸|苦瓜|单车|沙龙|陀飞轮|K歌之王|不如不见|可惜我是水瓶座|少女的祈祷|再见二丁目|野孩子|小城大事|七友|好心分手|电灯胆|无赖|爱得太迟|必杀技|爱与诚|闭目入神|到此为止|你瞒我瞒|够钟|人非草木|只是太爱你|吻得太逼真|断点|情书|她来听我的演唱会|我真的受伤了|如果这都不算爱|一路上有你|遥远的她|李香兰|秋意浓|一生何求|偏偏喜欢你|千千阙歌|飘雪|人生何处不相逢|讲不出再见|一直很安静|寻人启事|小半|理想三旬|逝年|少年锦时|成都|南山南|安和桥|斑马|董小姐|莉莉安|Sad|Crying|Tears|Heartbreak|Lonely|Goodbye|Someone You Loved|When You're Gone|Make You Feel My Love|She Used To Be Mine|울컥)",
+    re.I,
 )
 
 ENERGETIC_ARTISTS = {
