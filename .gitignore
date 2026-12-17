@@ -1,0 +1,20 @@
+# 隐私与运行时数据（绝不提交到 Git）
+data/
+config/llm_config.json
+session.json
+
+# Python 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.vscode/
+.idea/
