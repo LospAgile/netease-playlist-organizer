@@ -23,9 +23,11 @@ description: >-
 
 ## 执行步骤
 
+> 路径提示：执行下方命令前，请先切换到本 `SKILL.md` 所在的目录（不要在用户当前工作目录直接运行相对路径）。
+
 ### 1. 准备运行环境
 
-在 Skill 根目录检查 `.venv`，如未创建则初始化并安装 [requirements.txt](./requirements.txt)：
+在 Skill 根目录检查 `.venv`，如未创建则初始化并安装 [requirements.txt](./requirements.txt)（若官方 PyPI 超时，可加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`）：
 
 ```bash
 # Windows (PowerShell)
@@ -46,6 +48,8 @@ python scripts/analyze_playlist.py "https://music.163.com/playlist?id=<PLAYLIST_
 ```
 
 脚本会拉取全部曲目元数据、对港乐及双语曲目补齐歌词特征、完成语种/情绪/曲风/场景标注，并输出统计结果。根据真实数据向用户汇报歌单构成，再确认分类偏好。
+
+如果用户的红心歌单设为私密导致未登录时拉取为空，直接跳到第 3 步启动本地页面，让用户先在页面右上角登录，再点“一键导入我的「我喜欢的音乐」”。
 
 ### 3. 启动本地网页控制台
 
