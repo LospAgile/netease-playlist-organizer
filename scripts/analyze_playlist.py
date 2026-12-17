@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""命令行歌单拉取、歌词补齐、四维打标与画像分析工具（供 Agent Skill 与 CLI 调用）。"""
+"""命令行歌单拉取、歌词补齐、四维打标与画像分析工具（防冲空：拉取成功后再落盘 source_playlist_id）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +8,7 @@ import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -18,7 +19,7 @@ from app.server import enrich_lyrics_for_songs, extract_playlist_id
 from app.store import LocalStore
 
 
-def _decade_label(publish_time: int | None) -> str:
+def _decade_label(publish_time: Optional[int]) -> str:
     if not publish_time or publish_time <= 0:
         return "未知"
     try:
@@ -42,7 +43,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="拉取网易云歌单、补齐关键歌词特征并输出四维智能画像分析报告"
     )
-    parser.add_argument("playlist", help="网易云歌单分享链接或纯数字歌单 ID")
+    parser.add_argument("playlist", help="网易云歌单分享链接（含 163cn.tv 短链）或纯数字歌单 ID")
     parser.add_argument("--use-llm", action="store_true", help="使用 config/llm_config.json 中配置的兼容大模型精分")
     parser.add_argument("--json", action="store_true", dest="as_json", help="以 JSON 格式输出结构化摘要")
     args = parser.parse_args()
@@ -51,15 +52,17 @@ def main() -> None:
     store = LocalStore(ROOT)
     provider = NeteaseProvider(store.session_file)
     cfg = store.get_buckets_config()
-    cfg["source_playlist_id"] = pid
-    store.save_buckets_config(cfg)
 
+    # 严格先拉取成功且曲目非空，再更新运行时 source_playlist_id（写入 data/buckets_config.json，不修改 config/buckets.json）
     pl = provider.fetch_playlist_tracks(pid)
-    store.save_playlist(pl)
     songs = pl.get("songs") or []
     if not songs:
         print("未能拉取到歌曲，请确认歌单为公开状态，或先在本地 Web 控制台登录网易云后再试。", file=sys.stderr)
         sys.exit(1)
+
+    cfg["source_playlist_id"] = pid
+    store.save_buckets_config(cfg)
+    store.save_playlist(pl)
 
     lyrics_fetched = enrich_lyrics_for_songs(songs)
     clf = PlaylistClassifier(cfg, store.get_llm_config())
