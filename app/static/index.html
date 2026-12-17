@@ -1,0 +1,1572 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>歌单自动整理器 · 多维组合控制台</title>
+  <style>
+    :root {
+      --bg: #f7f7f9;
+      --surface: #ffffff;
+      --surface-2: #f2f3f6;
+      --border: #e6e8ee;
+      --text: #1c1f26;
+      --muted: #6f7685;
+      --accent: #1c1f26;
+      --warm-bg: #fff3ee;
+      --warm-border: #e4977f;
+      --warm-text: #b8492e;
+      --primary: #d9483b;
+      --radius: 14px;
+      --shadow: 0 1px 3px rgba(16, 24, 40, 0.04), 0 1px 2px rgba(16, 24, 40, 0.03);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 24px 20px 72px;
+    }
+    /* Header */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    .title-block h1 {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .badge {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 2px 10px;
+      border-radius: 999px;
+    }
+    .subtitle {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 8px 14px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button:hover { background: var(--surface-2); border-color: #d5d9e2; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-dark {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .btn-dark:hover { background: #2f3542; border-color: #2f3542; }
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+    .btn-primary:hover { background: #bf392d; border-color: #bf392d; }
+    .btn-warm {
+      background: var(--warm-bg);
+      color: var(--warm-text);
+      border-color: var(--warm-border);
+    }
+    .btn-warm:hover { background: #ffe8df; }
+
+    .account-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px 4px 5px;
+      font-size: 13px;
+    }
+    .account-pill img { width: 24px; height: 24px; border-radius: 50%; object-fit: cover; }
+    .account-pill a { color: var(--muted); font-size: 12px; margin-left: 4px; cursor: pointer; }
+    .account-pill a:hover { color: var(--primary); }
+
+    /* Section Label */
+    .section-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 0 0 10px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    /* Distribution Bar & Scheme B Cards */
+    .dist-bar {
+      display: flex;
+      height: 7px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--surface-2);
+      margin-bottom: 12px;
+      gap: 2px;
+    }
+    .dist-seg { height: 100%; transition: width 0.3s ease; cursor: pointer; }
+    .buckets-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 11px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 960px) {
+      .buckets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bucket-card {
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: var(--radius);
+      padding: 13px 14px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      box-shadow: var(--shadow);
+    }
+    .bucket-card:hover { transform: translateY(-1px); border-color: #cfd5e1; }
+    .bucket-card.active {
+      border-color: var(--warm-border);
+      background: var(--warm-bg);
+    }
+    .bucket-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 4px;
+    }
+    .bucket-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .bucket-count {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: baseline;
+      gap: 5px;
+    }
+    .bucket-pct { font-size: 12px; font-weight: 500; color: var(--muted); }
+    .bucket-desc {
+      margin-top: 5px;
+      font-size: 11.5px;
+      color: var(--muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      min-height: 32px;
+    }
+    .copy-txt {
+      font-size: 11px;
+      color: var(--muted);
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .copy-txt:hover { background: rgba(0, 0, 0, 0.05); color: var(--text); }
+
+    /* Multi-dimensional Facet Filter Bar (inspired by uploaded screenshot) */
+    .filter-bar-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+    .facet-triggers {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 760px) {
+      .facet-triggers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .facet-trigger {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #fafbfc;
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .facet-trigger:hover { background: #f2f4f8; border-color: #d3d8e3; }
+    .facet-trigger.selected {
+      background: var(--warm-bg);
+      border-color: var(--warm-border);
+      color: var(--warm-text);
+    }
+    .facet-trigger .dim-val {
+      font-weight: 600;
+      margin-left: 4px;
+    }
+    .facet-trigger .chev {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .facet-trigger.selected .chev { color: var(--warm-text); }
+
+    .quick-presets {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .preset-pills {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .preset-pill {
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .preset-pill:hover {
+      background: var(--warm-bg);
+      border-color: var(--warm-border);
+      color: var(--warm-text);
+    }
+    .active-combo-bar {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .active-combo-bar.show { display: flex; }
+    .combo-chips {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .combo-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--warm-bg);
+      border: 1px solid var(--warm-border);
+      color: var(--warm-text);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .combo-chip span.x { cursor: pointer; font-weight: 700; margin-left: 2px; }
+
+    /* Table Panel */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .search-input {
+      width: 100%;
+      max-width: 340px;
+      padding: 8px 13px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 13px;
+      outline: none;
+      background: var(--bg);
+    }
+    .search-input:focus { border-color: #9aa3b5; background: #fff; }
+    select.select {
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 12.5px;
+      background: var(--surface);
+      color: var(--text);
+      outline: none;
+      cursor: pointer;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--muted);
+      background: #fafbfc;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 10px 14px;
+      border-bottom: 1px solid #f2f3f7;
+      vertical-align: middle;
+    }
+    tr:hover td { background: #fafbfd; }
+    .song-name { font-weight: 500; color: var(--text); }
+    .song-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+    .mini-pills {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .mpill {
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: #4b5262;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.12s ease;
+    }
+    .mpill:hover { border-color: var(--warm-border); background: var(--warm-bg); color: var(--warm-text); }
+    .mpill-mood { background: #f5f3ff; color: #5b21b6; }
+    .mpill-lang { background: #eff6ff; color: #1d4ed8; }
+    .tag-dust {
+      display: inline-block;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: #fef3c7;
+      color: #92400e;
+      margin-left: 6px;
+    }
+    .tag-lock {
+      display: inline-block;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: #e0e7ff;
+      color: #3730a3;
+      margin-left: 6px;
+    }
+    .pagination {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 16px;
+      font-size: 13px;
+      color: var(--muted);
+      background: #fafbfc;
+    }
+
+    /* Modals & Reference-Style Pill Picker Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(20, 23, 31, 0.36);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+      backdrop-filter: blur(4px);
+    }
+    .modal-backdrop.show { display: flex; }
+    .modal {
+      background: var(--surface);
+      border-radius: 22px;
+      width: 100%;
+      max-width: 560px;
+      max-height: 88vh;
+      overflow-y: auto;
+      box-shadow: 0 24px 54px rgba(15, 23, 42, 0.18);
+      border: 1px solid rgba(0, 0, 0, 0.05);
+    }
+    .modal-header {
+      padding: 20px 24px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .modal-header h3 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+    .close-circle {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 16px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .close-circle:hover { background: var(--surface-2); }
+    .modal-body { padding: 8px 24px 22px; }
+    .modal-footer {
+      padding: 14px 24px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      background: #fafbfc;
+    }
+
+    /* Pill Picker Grid inside Modal (exact vibe from reference screenshot) */
+    .pill-picker-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 6px 0 18px;
+    }
+    .picker-pill {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 7px;
+      padding: 9px 16px;
+      border-radius: 13px;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .picker-pill:hover { border-color: #cdd3df; background: #fafbfc; }
+    .picker-pill.active {
+      background: var(--warm-bg);
+      border-color: var(--warm-border);
+      color: var(--warm-text);
+    }
+    .picker-pill .cnt {
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .picker-pill.active .cnt { color: #c46a52; }
+    .picker-hint {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .qr-box { display: flex; flex-direction: column; align-items: center; padding: 10px 0; text-align: center; }
+    .qr-svg {
+      width: 210px; height: 210px;
+      border: 1px solid var(--border); border-radius: 14px;
+      padding: 10px; background: #fff;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .qr-svg svg { width: 100%; height: 100%; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; }
+    .field input[type="text"], .field input[type="password"], .field select {
+      width: 100%; padding: 9px 12px;
+      border: 1px solid var(--border); border-radius: 10px; font-size: 13.5px;
+    }
+    .plan-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 13px; border: 1px solid var(--border); border-radius: 12px;
+      margin-bottom: 8px; gap: 10px;
+    }
+    .progress-bar { width: 100%; height: 8px; background: var(--surface-2); border-radius: 999px; overflow: hidden; margin: 10px 0; }
+    .progress-inner { height: 100%; background: var(--primary); transition: width 0.25s ease; }
+    .toast {
+      position: fixed; bottom: 24px; right: 24px;
+      background: #1c1f26; color: #fff;
+      padding: 10px 16px; border-radius: 11px; font-size: 13px;
+      opacity: 0; transform: translateY(10px);
+      transition: all 0.2s ease; pointer-events: none; z-index: 100;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- 顶部栏 -->
+    <div class="header">
+      <div class="title-block">
+        <h1>
+          <span id="plTitle">我喜欢的音乐</span>
+          <span class="badge" id="plMeta">加载中...</span>
+        </h1>
+        <p class="subtitle">固定 5 大克制歌单（保主页干净）+ 下方多维自由组合筛选（随心切「· 随心听」隐私歌单）</p>
+      </div>
+      <div class="actions">
+        <div id="accountArea"></div>
+        <button onclick="openRefreshModal()">拉取最新红心</button>
+        <button onclick="openSettingsModal()">歌单命名 / AI</button>
+        <button class="btn-primary" onclick="openSyncModal()">同步 5 大固定歌单</button>
+      </div>
+    </div>
+
+    <!-- 首次使用空状态新手引导卡片（未导入歌单时显示） -->
+    <div id="onboardingCard" style="display:none;background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:32px 28px;margin-bottom:22px;box-shadow:var(--shadow);text-align:center;">
+      <h2 style="margin:0 0 8px;font-size:20px;">欢迎使用歌单自动整理器</h2>
+      <p style="margin:0 auto 20px;max-width:560px;font-size:13.5px;color:var(--muted);">
+        自动将庞杂的「我喜欢的音乐」按 <strong>语种 · 情绪氛围 · 曲风 · 场景</strong> 四维精准分类，支持多维自由组合筛选，并一键安全增量同步为网易云隐私歌单（主页零打扰）。
+      </p>
+      <div style="display:flex;gap:10px;max-width:560px;margin:0 auto 14px;flex-wrap:wrap;justify-content:center;">
+        <input id="onboardInput" class="search-input" style="max-width:none;flex:1;min-width:240px;" placeholder="粘贴你的网易云歌单分享链接或歌单 ID..." />
+        <button class="btn-primary" id="onboardImportBtn" onclick="onboardImport()">解析并自动分类</button>
+      </div>
+      <div style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;">
+        <span>不想找链接？</span>
+        <button onclick="loadMyLikedPlaylist()" id="loadMyLikedBtn">登录后一键导入我的「我喜欢的音乐」</button>
+      </div>
+    </div>
+
+    <!-- 方案 B 固定五大类卡片 -->
+    <div id="mainWorkspace">
+    <div class="section-label">
+      <span>方案 B · 五大固定大类（点卡片可聚焦该大类，再点取消）</span>
+      <span id="activeBucketHint"></span>
+    </div>
+    <div class="dist-bar" id="distBar"></div>
+    <div class="buckets-grid" id="bucketsGrid"></div>
+
+    <!-- 多维胶囊组合筛选器（参考图同款交互） -->
+    <div class="filter-bar-card">
+      <div class="facet-triggers">
+        <div class="facet-trigger" id="trig-language" onclick="openFacetModal('language')">
+          <span>🌐 语种 <span class="dim-val" id="val-language">全部</span></span>
+          <span class="chev">▾</span>
+        </div>
+        <div class="facet-trigger" id="trig-mood" onclick="openFacetModal('mood')">
+          <span>✨ 情绪氛围 <span class="dim-val" id="val-mood">全部</span></span>
+          <span class="chev">▾</span>
+        </div>
+        <div class="facet-trigger" id="trig-genre" onclick="openFacetModal('genre')">
+          <span>🎸 曲风 <span class="dim-val" id="val-genre">全部</span></span>
+          <span class="chev">▾</span>
+        </div>
+        <div class="facet-trigger" id="trig-tag" onclick="openFacetModal('tag')">
+          <span>🎬 场景与年代 <span class="dim-val" id="val-tag">全部</span></span>
+          <span class="chev">▾</span>
+        </div>
+      </div>
+
+      <div class="quick-presets">
+        <div class="preset-pills">
+          <span>灵感速切：</span>
+          <span class="preset-pill" onclick="applyPreset({language:'韩语', mood:'活泼轻快'})">韩语 · 活泼轻快</span>
+          <span class="preset-pill" onclick="applyPreset({language:'国语', mood:'活泼轻快'})">中文 · 活泼轻快</span>
+          <span class="preset-pill" onclick="applyPreset({language:'粤语', mood:'深情伤感'})">粤语 · 深情伤感</span>
+          <span class="preset-pill" onclick="applyPreset({language:'英语', mood:'活泼轻快'})">欧美 · 轻快提神</span>
+          <span class="preset-pill" onclick="applyPreset({genre:'民谣与独立', tag:'沉底老歌'})">打捞 · 沉底民谣</span>
+          <span class="preset-pill" onclick="applyPreset({tag:'影视OST'})">影视剧 OST 合集</span>
+        </div>
+        <button id="resetAllBtn" style="display:none;padding:5px 11px;font-size:12px;" onclick="resetAllFilters()">清空全部筛选</button>
+      </div>
+
+      <!-- 当任意组合筛选激活时出现：一键推送到手机「· 随心听」 -->
+      <div class="active-combo-bar" id="activeComboBar">
+        <div class="combo-chips" id="comboChips"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button onclick="copyFilteredText()">复制纯文本</button>
+          <button onclick="openCustomSyncModal('replace')" id="pushReplaceBtn">刷新「· 随心听」</button>
+          <button class="btn-warm" id="pushCustomBtn" onclick="openCustomSyncModal('append')">
+            新建为独立歌单
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 歌曲列表与人工微调区 -->
+    <div class="panel">
+      <div class="toolbar">
+        <input class="search-input" id="searchInput" placeholder="在当前筛选结果中搜索歌名、歌手或专辑..." oninput="debouncedSearch()" />
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span style="font-size:12.5px;color:var(--muted);" id="matchedCount">共 0 首</span>
+          <select class="select" id="sortSelect" onchange="loadSongs(1)">
+            <option value="recent">按收藏时间（最新在前）</option>
+            <option value="dust">按沉底程度（最早老歌在前）</option>
+            <option value="pop">按歌曲热度</option>
+            <option value="year_asc">按发行年份（年代由远及近）</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:66px;">位次</th>
+              <th>歌曲</th>
+              <th style="width:155px;">歌手</th>
+              <th style="width:58px;">年份</th>
+              <th style="width:240px;">多维标签（点标签可快速改）</th>
+              <th style="width:152px;">固定歌单归属</th>
+            </tr>
+          </thead>
+          <tbody id="songsTbody">
+            <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:36px;">正在加载歌单数据...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="pagination">
+        <span id="pageInfo">第 1 / 1 页</span>
+        <div style="display:flex;gap:8px;">
+          <button id="prevBtn" onclick="changePage(-1)">上一页</button>
+          <button id="nextBtn" onclick="changePage(1)">下一页</button>
+        </div>
+      </div>
+    </div>
+    </div><!-- /mainWorkspace -->
+  </div>
+
+  <!-- 参考图同款：多维胶囊选择弹窗 -->
+  <div class="modal-backdrop" id="facetModal" onclick="if(event.target===this) closeModal('facetModal')">
+    <div class="modal" style="max-width:560px;">
+      <div class="modal-header">
+        <h3 id="facetModalTitle">选择语种</h3>
+        <button class="close-circle" onclick="closeModal('facetModal')">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="pill-picker-wrap" id="facetModalPills"></div>
+        <p class="picker-hint" id="facetModalHint"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 单曲四维标签快速微调弹窗 -->
+  <div class="modal-backdrop" id="editSongModal" onclick="if(event.target===this) closeModal('editSongModal')">
+    <div class="modal" style="max-width:440px;">
+      <div class="modal-header">
+        <h3 id="editSongTitle">微调歌曲标签</h3>
+        <button class="close-circle" onclick="closeModal('editSongModal')">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>语种</label>
+          <select id="editLang"></select>
+        </div>
+        <div class="field">
+          <label>情绪氛围</label>
+          <select id="editMood"></select>
+        </div>
+        <div class="field">
+          <label>曲风</label>
+          <select id="editGenre"></select>
+        </div>
+        <div class="field">
+          <label>固定歌单归属（方案 B）</label>
+          <select id="editBucket"></select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button onclick="closeModal('editSongModal')">取消</button>
+        <button class="btn-dark" onclick="saveSongEdit()">保存并锁定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 推送当前组合筛选结果到手机听弹窗 -->
+  <div class="modal-backdrop" id="customSyncModal" onclick="if(event.target===this) closeModal('customSyncModal')">
+    <div class="modal" style="max-width:500px;">
+      <div class="modal-header">
+        <h3>推送当前筛选到手机网易云</h3>
+        <button class="close-circle" onclick="closeModal('customSyncModal')">×</button>
+      </div>
+      <div class="modal-body" id="customSyncBody">
+        <p id="customSyncSummary" style="margin:0 0 14px;font-size:13.5px;color:var(--muted);"></p>
+        <div class="field">
+          <label>同步方式</label>
+          <select id="customSyncMode" onchange="onCustomModeChange()">
+            <option value="replace">原地刷新单一「· 随心听」隐私歌单（强烈推荐：永远只占 1 个歌单槽位，主页绝不花哨）</option>
+            <option value="append">按当前组合名称新建/更新独立隐私歌单</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>目标歌单名</label>
+          <input type="text" id="customPlaylistName" value="· 随心听" />
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+          <input type="checkbox" id="customPrivacyCheck" checked />
+          设为隐私歌单（仅自己可见，对外主页零打扰）
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button onclick="closeModal('customSyncModal')">取消</button>
+        <button class="btn-primary" id="doCustomSyncBtn" onclick="executeCustomSync()">立即推送到网易云</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 登录弹窗（新版扫码 + 零风控 Cookie 直连双通道） -->
+  <div class="modal-backdrop" id="qrModal">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-header">
+        <h3>登录网易云音乐</h3>
+        <button class="close-circle" onclick="closeQrModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;gap:8px;margin-bottom:14px;">
+          <button id="tabQrBtn" class="btn-warm" style="flex:1;justify-content:center;" onclick="switchLoginTab('qr')">手机扫码登录</button>
+          <button id="tabCookieBtn" style="flex:1;justify-content:center;" onclick="switchLoginTab('cookie')">Cookie 直连（防风控推荐）</button>
+        </div>
+
+        <div id="loginTabQr" class="qr-box">
+          <div class="qr-svg" id="qrSvgWrap">加载二维码...</div>
+          <p id="qrStatusText" style="margin:14px 0 4px;font-weight:600;font-size:14px;">请打开手机网易云音乐 App 扫一扫</p>
+          <p id="qrSubHint" style="margin:0;font-size:12px;color:var(--muted);">如遇网易云安全风控（8821），请直接切到右侧「Cookie 直连」100% 秒登。</p>
+        </div>
+
+        <div id="loginTabCookie" style="display:none;">
+          <div style="background:#fafbfc;border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--muted);margin-bottom:12px;">
+            <strong style="color:var(--text);">3 步获取（零风控、仅存于你本机）：</strong><br/>
+            1. 浏览器打开 <a href="https://music.163.com" target="_blank" style="color:var(--warm-text);">music.163.com</a> 并登录你的账号<br/>
+            2. 按 <code>F12</code> → 顶部点 <strong>Application (应用)</strong> → 左侧 <strong>Cookies</strong> → <code>https://music.163.com</code><br/>
+            3. 双击复制 <strong><code>MUSIC_U</code></strong> 的值（或整段 Cookie）粘贴到下方即可
+          </div>
+          <div class="field">
+            <label>粘贴 MUSIC_U 值或完整 Cookie</label>
+            <textarea id="cookieInput" rows="4" style="width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:10px;font-size:12.5px;font-family:monospace;resize:vertical;" placeholder="直接粘贴 MUSIC_U 的值，或整段 MUSIC_U=...; __csrf=..."></textarea>
+          </div>
+          <button class="btn-primary" id="doCookieLoginBtn" style="width:100%;justify-content:center;" onclick="submitCookieLogin()">验证并保存登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5 大固定歌单同步预览弹窗 -->
+  <div class="modal-backdrop" id="syncModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>同步 5 大固定歌单到网易云</h3>
+        <button class="close-circle" onclick="closeModal('syncModal')">×</button>
+      </div>
+      <div class="modal-body" id="syncModalBody">正在读取歌单并计算增量差异...</div>
+      <div class="modal-footer">
+        <button onclick="closeModal('syncModal')">取消</button>
+        <button class="btn-primary" id="confirmSyncBtn" onclick="executeSync()" disabled>开始增量同步</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 拉取最新红心弹窗 -->
+  <div class="modal-backdrop" id="refreshModal">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-header">
+        <h3>增量拉取最新红心歌单</h3>
+        <button class="close-circle" onclick="closeModal('refreshModal')">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>网易云歌单链接或 ID（留空沿用当前歌单）</label>
+          <input type="text" id="refreshPlaylistInput" placeholder="粘贴网易云分享链接，例如 https://music.163.com/playlist?id=..." />
+        </div>
+        <div style="margin-bottom:12px;">
+          <button style="width:100%;justify-content:center;" onclick="closeModal('refreshModal'); loadMyLikedPlaylist();">或：直接拉取当前登录账号的「我喜欢的音乐」</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+          <input type="checkbox" id="refreshUseLlm" />
+          对新增歌曲启用已配置的 AI 大模型四维精分
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button onclick="closeModal('refreshModal')">取消</button>
+        <button class="btn-dark" id="doRefreshBtn" onclick="doRefreshPlaylist()">立即拉取并分类</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>歌单命名与 AI 设置</h3>
+        <button class="close-circle" onclick="closeModal('settingsModal')">×</button>
+      </div>
+      <div class="modal-body">
+        <h4 style="margin:0 0 10px;font-size:14px;">1. 五大固定歌单命名</h4>
+        <div id="bucketRenameFields"></div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:10px 0 18px;cursor:pointer;">
+          <input type="checkbox" id="defaultPrivacyCheck" />
+          默认新建为「隐私歌单」（仅自己手机端可见，对外主页零影响）
+        </label>
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+        <h4 style="margin:0 0 10px;font-size:14px;">2. 可选：接入 OpenAI 兼容大模型（DeepSeek / OpenAI 等）</h4>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
+          <input type="checkbox" id="llmEnabled" />
+          启用 AI 四维语义分类
+        </label>
+        <div class="field"><label>API Base URL</label><input type="text" id="llmBaseUrl" /></div>
+        <div class="field"><label>模型名称</label><input type="text" id="llmModel" /></div>
+        <div class="field"><label>API Key（留空保留已存 Key）</label><input type="password" id="llmApiKey" placeholder="sk-..." /></div>
+      </div>
+      <div class="modal-footer">
+        <button onclick="closeModal('settingsModal')">取消</button>
+        <button class="btn-dark" onclick="saveSettings()">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const DIM_META = {
+      language: {
+        title: '选择语种',
+        hint: '按主要演唱语言初分，国语、粤语与闽南语独立区分。点选后可继续叠加情绪/曲风组合筛选。',
+      },
+      mood: {
+        title: '选择情绪与活力氛围',
+        hint: '按听感氛围划分：想听轻快节奏选「活泼轻快」，想提神选「燃向提神」，深夜放空选「松弛慵懒」或「深情伤感」。',
+      },
+      genre: {
+        title: '选择音乐曲风',
+        hint: '按编曲与流派归类，可与语种、情绪自由交叉组合（如「英语 + 乡村与原声」或「国语 + 民谣与独立」）。',
+      },
+      tag: {
+        title: '选择场景与年代标签',
+        hint: '快速捞出「影视OST」、2010 年前的「怀旧金曲」或埋在红心最底部的「沉底老歌」。',
+      },
+    };
+
+    let state = {
+      overview: null,
+      facets: null,
+      filters: { bucket: 'all', language: 'all', mood: 'all', genre: 'all', tag: 'all' },
+      page: 1,
+      totalPages: 1,
+      totalMatched: 0,
+      currentItems: [],
+      editingSongId: null,
+      qrTimer: null,
+      syncTimer: null,
+    };
+    let searchTimer = null;
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2600);
+    }
+    function openModal(id) { document.getElementById(id).classList.add('show'); }
+    function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '请求失败');
+      return data;
+    }
+
+    async function loadOverview() {
+      const data = await api('/api/overview');
+      state.overview = data;
+      document.getElementById('plTitle').textContent = data.source_playlist.name;
+      document.getElementById('plMeta').textContent = data.has_playlist
+        ? `${data.source_playlist.track_count} 首 · 已手动锁定 ${data.manual_locked_count} 首`
+        : '首次使用 · 请导入歌单';
+
+      document.getElementById('onboardingCard').style.display = data.has_playlist ? 'none' : 'block';
+      document.getElementById('mainWorkspace').style.display = data.has_playlist ? 'block' : 'none';
+
+      const accArea = document.getElementById('accountArea');
+      if (data.account && data.account.logged_in) {
+        accArea.innerHTML = `
+          <div class="account-pill">
+            <img src="${data.account.avatar_url || ''}" alt="" />
+            <span>${escapeHtml(data.account.nickname || '已登录')}</span>
+            <a onclick="logoutNetease()">退出</a>
+          </div>`;
+      } else {
+        accArea.innerHTML = `<button class="btn-dark" onclick="openQrModal()">扫码登录网易云</button>`;
+      }
+
+      document.getElementById('distBar').innerHTML = data.buckets.map(b => `
+        <div class="dist-seg" style="width:${b.percent}%;background:${b.color};"
+             title="${escapeHtml(b.name)}: ${b.count} 首 (${b.percent}%)"
+             onclick="toggleBucket('${b.id}')"></div>
+      `).join('');
+
+      document.getElementById('bucketsGrid').innerHTML = data.buckets.map(b => `
+        <div class="bucket-card ${state.filters.bucket === b.id ? 'active' : ''}" onclick="toggleBucket('${b.id}')">
+          <div class="bucket-top">
+            <div class="bucket-title">
+              <span class="dot" style="background:${b.color};"></span>
+              <span>${escapeHtml(b.name)}</span>
+            </div>
+            <span class="copy-txt" onclick="event.stopPropagation(); copyBucketText('${b.id}', '${escapeHtml(b.name)}')">导出</span>
+          </div>
+          <div class="bucket-count">
+            <span>${b.count}</span>
+            <span class="bucket-pct">首 · ${b.percent}%</span>
+          </div>
+          <div class="bucket-desc">${escapeHtml(b.description)}</div>
+        </div>
+      `).join('');
+    }
+
+    function toggleBucket(bid) {
+      state.filters.bucket = (state.filters.bucket === bid) ? 'all' : bid;
+      loadOverview();
+      loadSongs(1);
+    }
+
+    function applyPreset(preset) {
+      state.filters = { bucket: 'all', language: 'all', mood: 'all', genre: 'all', tag: 'all', ...preset };
+      loadOverview();
+      loadSongs(1);
+    }
+
+    function resetAllFilters() {
+      state.filters = { bucket: 'all', language: 'all', mood: 'all', genre: 'all', tag: 'all' };
+      document.getElementById('searchInput').value = '';
+      loadOverview();
+      loadSongs(1);
+    }
+
+    function clearDim(dim) {
+      state.filters[dim] = 'all';
+      if (dim === 'bucket') loadOverview();
+      loadSongs(1);
+    }
+
+    function renderFilterBar() {
+      const f = state.filters;
+      ['language', 'mood', 'genre', 'tag'].forEach(dim => {
+        const trig = document.getElementById(`trig-${dim}`);
+        const valEl = document.getElementById(`val-${dim}`);
+        if (f[dim] !== 'all') {
+          trig.classList.add('selected');
+          valEl.textContent = f[dim];
+        } else {
+          trig.classList.remove('selected');
+          valEl.textContent = '全部';
+        }
+      });
+
+      const activeChips = [];
+      if (f.bucket !== 'all' && state.overview) {
+        const b = state.overview.buckets.find(x => x.id === f.bucket);
+        activeChips.push({ dim: 'bucket', label: b ? b.name : f.bucket });
+      }
+      if (f.language !== 'all') activeChips.push({ dim: 'language', label: f.language });
+      if (f.mood !== 'all') activeChips.push({ dim: 'mood', label: f.mood });
+      if (f.genre !== 'all') activeChips.push({ dim: 'genre', label: f.genre });
+      if (f.tag !== 'all') activeChips.push({ dim: 'tag', label: f.tag });
+      const q = document.getElementById('searchInput').value.trim();
+
+      const hasAny = activeChips.length > 0 || q.length > 0;
+      document.getElementById('resetAllBtn').style.display = hasAny ? 'inline-flex' : 'none';
+      const bar = document.getElementById('activeComboBar');
+      if (hasAny) {
+        bar.classList.add('show');
+        document.getElementById('comboChips').innerHTML =
+          `<span style="color:var(--muted);font-size:12.5px;">当前组合：</span>` +
+          activeChips.map(c => `
+            <span class="combo-chip">${escapeHtml(c.label)}<span class="x" onclick="clearDim('${c.dim}')">×</span></span>
+          `).join('') +
+          (q ? `<span class="combo-chip">搜索:${escapeHtml(q)}</span>` : '') +
+          `<span style="font-weight:600;margin-left:4px;">共 ${state.totalMatched} 首</span>`;
+        document.getElementById('pushCustomBtn').textContent = `新建为独立歌单（${state.totalMatched} 首）`;
+        document.getElementById('pushCustomBtn').disabled = state.totalMatched === 0;
+        document.getElementById('pushReplaceBtn').disabled = state.totalMatched === 0;
+      } else {
+        bar.classList.remove('show');
+      }
+    }
+
+    /* ---------- 参考图同款：多维胶囊选择弹窗 ---------- */
+    function openFacetModal(dim) {
+      if (!state.facets || !state.facets[dim]) return;
+      const meta = DIM_META[dim];
+      const facet = state.facets[dim];
+      const cur = state.filters[dim];
+
+      document.getElementById('facetModalTitle').textContent = meta.title;
+      document.getElementById('facetModalHint').textContent = meta.hint;
+
+      const allPill = `
+        <div class="picker-pill ${cur === 'all' ? 'active' : ''}" onclick="pickFacet('${dim}', 'all')">
+          <span>全部</span><span class="cnt">${facet.total}</span>
+        </div>`;
+
+      const optPills = facet.options.map(opt => `
+        <div class="picker-pill ${cur === opt.value ? 'active' : ''}" onclick="pickFacet('${dim}', '${escapeJs(opt.value)}')">
+          <span>${escapeHtml(opt.value)}</span><span class="cnt">${opt.count}</span>
+        </div>
+      `).join('');
+
+      document.getElementById('facetModalPills').innerHTML = allPill + optPills;
+      openModal('facetModal');
+    }
+
+    function pickFacet(dim, value) {
+      state.filters[dim] = value;
+      closeModal('facetModal');
+      loadSongs(1);
+    }
+
+    function debouncedSearch() {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => loadSongs(1), 220);
+    }
+
+    async function loadSongs(page = 1) {
+      state.page = page;
+      const q = document.getElementById('searchInput').value.trim();
+      const sort = document.getElementById('sortSelect').value;
+      const params = new URLSearchParams({
+        ...state.filters,
+        q,
+        sort,
+        page,
+        page_size: 60,
+      });
+      const data = await api('/api/songs?' + params.toString());
+      state.totalPages = data.total_pages;
+      state.totalMatched = data.total;
+      state.facets = data.facets;
+      state.currentItems = data.items;
+
+      renderFilterBar();
+      document.getElementById('matchedCount').textContent = `命中 ${data.total} 首`;
+      document.getElementById('pageInfo').textContent = `第 ${data.page} / ${data.total_pages} 页`;
+      document.getElementById('prevBtn').disabled = data.page <= 1;
+      document.getElementById('nextBtn').disabled = data.page >= data.total_pages;
+
+      const buckets = (state.overview && state.overview.buckets) || [];
+      const tbody = document.getElementById('songsTbody');
+      if (!data.items.length) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:38px;">当前组合下没有匹配的歌曲，可以放宽一个筛选条件试试</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = data.items.map(s => {
+        const opts = buckets.map(b =>
+          `<option value="${b.id}" ${s.bucket_id === b.id ? 'selected' : ''}>${escapeHtml(b.name)}</option>`
+        ).join('');
+        const dustTag = s.is_dusty ? `<span class="tag-dust">沉底</span>` : '';
+        const lockTag = s.locked ? `<span class="tag-lock">已锁</span>` : '';
+        const aliaHtml = (s.alia && s.alia.length) ? `<div class="song-sub">${escapeHtml(s.alia[0])}</div>` : '';
+        return `
+          <tr>
+            <td style="color:var(--muted);">#${s.order}</td>
+            <td>
+              <div class="song-name">${escapeHtml(s.name)}${dustTag}${lockTag}</div>
+              ${aliaHtml}
+            </td>
+            <td>${escapeHtml(s.artists)}</td>
+            <td style="color:var(--muted);">${s.year}</td>
+            <td>
+              <div class="mini-pills" onclick="openEditSongModal(${s.id})" title="点击微调这首歌的多维标签">
+                <span class="mpill mpill-lang">${escapeHtml(s.language)}</span>
+                <span class="mpill mpill-mood">${escapeHtml(s.mood)}</span>
+                <span class="mpill">${escapeHtml(s.genre)}</span>
+              </div>
+            </td>
+            <td>
+              <select class="select" style="width:142px;" onchange="quickChangeBucket(${s.id}, this.value)">
+                ${opts}
+              </select>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function changePage(delta) {
+      const next = state.page + delta;
+      if (next >= 1 && next <= state.totalPages) loadSongs(next);
+    }
+
+    async function quickChangeBucket(songId, newBucketId) {
+      try {
+        await api(`/api/songs/${songId}/bucket`, {
+          method: 'PATCH',
+          body: JSON.stringify({ bucket_id: newBucketId }),
+        });
+        showToast('已更新归属并锁定');
+        await loadOverview();
+        await loadSongs(state.page);
+      } catch (e) { showToast('修改失败: ' + e.message); }
+    }
+
+    /* ---------- 单曲四维标签微调 ---------- */
+    function openEditSongModal(songId) {
+      const s = state.currentItems.find(x => x.id === songId);
+      if (!s || !state.overview) return;
+      state.editingSongId = songId;
+      document.getElementById('editSongTitle').textContent = `微调：${s.name}`;
+
+      const fillSel = (elId, list, cur) => {
+        document.getElementById(elId).innerHTML = list.map(v =>
+          `<option value="${escapeHtml(v)}" ${v === cur ? 'selected' : ''}>${escapeHtml(v)}</option>`
+        ).join('');
+      };
+      fillSel('editLang', state.overview.options.languages, s.language);
+      fillSel('editMood', state.overview.options.moods, s.mood);
+      fillSel('editGenre', state.overview.options.genres, s.genre);
+      document.getElementById('editBucket').innerHTML = state.overview.buckets.map(b =>
+        `<option value="${b.id}" ${b.id === s.bucket_id ? 'selected' : ''}>${escapeHtml(b.name)}</option>`
+      ).join('');
+      openModal('editSongModal');
+    }
+
+    async function saveSongEdit() {
+      try {
+        await api(`/api/songs/${state.editingSongId}/bucket`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            language: document.getElementById('editLang').value,
+            mood: document.getElementById('editMood').value,
+            genre: document.getElementById('editGenre').value,
+            bucket_id: document.getElementById('editBucket').value,
+          }),
+        });
+        closeModal('editSongModal');
+        showToast('已保存四维标签并锁定');
+        await loadOverview();
+        await loadSongs(state.page);
+      } catch (e) { showToast('保存失败: ' + e.message); }
+    }
+
+    /* ---------- 推送当前筛选组合到「· 随心听」 ---------- */
+    function buildComboLabel() {
+      const f = state.filters;
+      const parts = [];
+      if (f.language !== 'all') parts.push(f.language);
+      if (f.mood !== 'all') parts.push(f.mood);
+      if (f.genre !== 'all') parts.push(f.genre);
+      if (f.tag !== 'all') parts.push(f.tag);
+      return parts.length ? parts.join(' · ') : '自选组合';
+    }
+
+    function openCustomSyncModal(defaultMode = 'append') {
+      if (!state.overview || !state.overview.account || !state.overview.account.logged_in) {
+        showToast('请先用手机网易云扫码登录');
+        openQrModal();
+        return;
+      }
+      const label = buildComboLabel();
+      document.getElementById('customSyncSummary').innerHTML =
+        `当前组合：<strong>${escapeHtml(label)}</strong>（共 <strong>${state.totalMatched}</strong> 首）。同步完成后打开手机网易云即可直接播放！`;
+      document.getElementById('customSyncMode').value = defaultMode;
+      onCustomModeChange();
+      openModal('customSyncModal');
+    }
+
+    function onCustomModeChange() {
+      const mode = document.getElementById('customSyncMode').value;
+      if (mode === 'replace') {
+        document.getElementById('customPlaylistName').value = '· 随心听';
+      } else {
+        document.getElementById('customPlaylistName').value = `· ${buildComboLabel()}`;
+      }
+    }
+
+    async function executeCustomSync() {
+      const btn = document.getElementById('doCustomSyncBtn');
+      btn.disabled = true;
+      try {
+        await api('/api/sync/custom', {
+          method: 'POST',
+          body: JSON.stringify({
+            playlist_name: document.getElementById('customPlaylistName').value.trim() || '· 随心听',
+            mode: document.getElementById('customSyncMode').value,
+            privacy: document.getElementById('customPrivacyCheck').checked,
+            ...state.filters,
+            q: document.getElementById('searchInput').value.trim(),
+          }),
+        });
+        closeModal('customSyncModal');
+        openModal('syncModal');
+        document.getElementById('confirmSyncBtn').disabled = true;
+        pollSyncProgress();
+      } catch (e) {
+        showToast('推送失败: ' + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function copyFilteredText() {
+      const q = document.getElementById('searchInput').value.trim();
+      const params = new URLSearchParams({ ...state.filters, q });
+      const res = await fetch('/api/export_filtered?' + params.toString());
+      await navigator.clipboard.writeText(await res.text());
+      showToast(`已复制当前筛选的 ${state.totalMatched} 首歌曲纯文本`);
+    }
+
+    async function copyBucketText(bucketId, name) {
+      const res = await fetch(`/api/export/${bucketId}`);
+      await navigator.clipboard.writeText(await res.text());
+      showToast(`已复制「${name}」纯文本歌单`);
+    }
+
+    /* ---------- 扫码登录（新版 type=3）与 Cookie 直连 ---------- */
+    function switchLoginTab(tab) {
+      const isQr = tab === 'qr';
+      document.getElementById('loginTabQr').style.display = isQr ? 'flex' : 'none';
+      document.getElementById('loginTabCookie').style.display = isQr ? 'none' : 'block';
+      document.getElementById('tabQrBtn').className = isQr ? 'btn-warm' : '';
+      document.getElementById('tabCookieBtn').className = isQr ? '' : 'btn-warm';
+      if (!isQr) {
+        clearInterval(state.qrTimer);
+      } else {
+        startQrFlow();
+      }
+    }
+
+    async function openQrModal() {
+      openModal('qrModal');
+      switchLoginTab('qr');
+    }
+
+    async function startQrFlow() {
+      document.getElementById('qrSvgWrap').innerHTML = '正在生成二维码...';
+      document.getElementById('qrStatusText').textContent = '请打开手机网易云音乐 App 扫一扫';
+      document.getElementById('qrStatusText').style.color = 'var(--text)';
+      clearInterval(state.qrTimer);
+      try {
+        const data = await api('/api/netease/qr/create', { method: 'POST' });
+        document.getElementById('qrSvgWrap').innerHTML = data.qr_svg;
+        state.qrTimer = setInterval(async () => {
+          try {
+            const st = await api(`/api/netease/qr/check?unikey=${encodeURIComponent(data.unikey)}`);
+            if (st.code === 800) {
+              document.getElementById('qrStatusText').textContent = '二维码已过期，请重新点击扫码登录';
+              clearInterval(state.qrTimer);
+            } else if (st.code === 801) {
+              // 等待扫码
+            } else if (st.code === 802) {
+              document.getElementById('qrStatusText').textContent = `已扫码（${st.nickname || ''}），请在手机上点击确认`;
+            } else if (st.code === 803) {
+              clearInterval(state.qrTimer);
+              closeQrModal();
+              showToast('网易云登录成功！');
+              await loadOverview();
+            } else {
+              // 明确提示风控码（如 8821）并引导切到 Cookie 直连
+              clearInterval(state.qrTimer);
+              document.getElementById('qrStatusText').style.color = 'var(--primary)';
+              document.getElementById('qrStatusText').textContent =
+                `网易云扫码触发风控(${st.code})：${st.message || '请切换 Cookie 直连登录'}`;
+            }
+          } catch (_) {}
+        }, 1800);
+      } catch (e) {
+        document.getElementById('qrStatusText').textContent = '获取二维码失败: ' + e.message;
+      }
+    }
+
+    async function submitCookieLogin() {
+      const val = document.getElementById('cookieInput').value.trim();
+      if (!val) { showToast('请先粘贴 MUSIC_U 或 Cookie'); return; }
+      const btn = document.getElementById('doCookieLoginBtn');
+      btn.disabled = true; btn.textContent = '正在向网易云验证凭证...';
+      try {
+        const res = await api('/api/netease/cookie_login', {
+          method: 'POST',
+          body: JSON.stringify({ cookie: val }),
+        });
+        closeQrModal();
+        showToast(`登录成功！欢迎回来，${res.account.nickname}`);
+        await loadOverview();
+      } catch (e) {
+        showToast(e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = '验证并保存登录';
+      }
+    }
+
+    function closeQrModal() { clearInterval(state.qrTimer); closeModal('qrModal'); }
+    async function logoutNetease() {
+      await api('/api/netease/logout', { method: 'POST' });
+      showToast('已退出登录');
+      await loadOverview();
+    }
+
+    /* ---------- 5 大固定歌单同步 ---------- */
+    async function openSyncModal() {
+      if (!state.overview || !state.overview.account || !state.overview.account.logged_in) {
+        showToast('请先用手机网易云扫码登录');
+        openQrModal();
+        return;
+      }
+      openModal('syncModal');
+      await refreshSyncPreview(state.overview.default_privacy !== false);
+    }
+
+    async function refreshSyncPreview(privacy) {
+      const body = document.getElementById('syncModalBody');
+      const btn = document.getElementById('confirmSyncBtn');
+      btn.disabled = true;
+      body.innerHTML = `<p style="color:var(--muted);">正在比对你的网易云账号歌单，计算增量差异...</p>`;
+      try {
+        const data = await api(`/api/sync/preview?privacy=${privacy}`);
+        const rows = data.plan.map(p => `
+          <div class="plan-row">
+            <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1;">
+              <input type="checkbox" class="sync-bucket-cb" value="${p.bucket_id}" checked />
+              <div>
+                <div style="font-weight:600;font-size:14px;">${escapeHtml(p.name)}</div>
+                <div style="font-size:12px;color:var(--muted);">
+                  ${p.action === 'create'
+                    ? (privacy ? '将新建隐私歌单（仅自己可见）' : '将新建公开歌单')
+                    : `复用已有同名歌单（当前 ${p.existing_count} 首）`}
+                </div>
+              </div>
+            </label>
+            <div style="text-align:right;font-size:12.5px;">
+              <div style="font-weight:600;color:#059669;">+ 新增 ${p.will_add} 首</div>
+              <div style="color:var(--muted);">跳过 ${p.will_skip} 首</div>
+            </div>
+          </div>
+        `).join('');
+
+        body.innerHTML = `
+          <div style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <span style="font-size:13px;color:var(--muted);">目标账号：<strong>${escapeHtml(data.account.nickname)}</strong></span>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+              <input type="checkbox" id="syncPrivacyToggle" ${privacy ? 'checked' : ''} onchange="refreshSyncPreview(this.checked)" />
+              新建为隐私歌单（主页零打扰）
+            </label>
+          </div>
+          ${rows}
+          <p style="font-size:12px;color:var(--muted);margin:8px 0 0;">原「我喜欢的音乐」绝不修改；分批限速写入，自动去重。</p>
+        `;
+        btn.disabled = false;
+      } catch (e) {
+        body.innerHTML = `<p style="color:var(--primary);">预览失败：${escapeHtml(e.message)}</p>`;
+      }
+    }
+
+    async function executeSync() {
+      const checked = [...document.querySelectorAll('.sync-bucket-cb:checked')].map(el => el.value);
+      if (!checked.length) { showToast('请至少勾选一个歌单'); return; }
+      const privacyEl = document.getElementById('syncPrivacyToggle');
+      const privacy = privacyEl ? privacyEl.checked : true;
+      document.getElementById('confirmSyncBtn').disabled = true;
+      try {
+        await api('/api/sync/execute', {
+          method: 'POST',
+          body: JSON.stringify({ privacy, bucket_ids: checked }),
+        });
+        pollSyncProgress();
+      } catch (e) {
+        showToast('启动同步失败: ' + e.message);
+        document.getElementById('confirmSyncBtn').disabled = false;
+      }
+    }
+
+    function pollSyncProgress() {
+      clearInterval(state.syncTimer);
+      const body = document.getElementById('syncModalBody');
+      const render = async () => {
+        const st = await api('/api/sync/status');
+        const total = st.total_buckets || 1;
+        const pct = Math.round((st.done_buckets / total) * 100);
+        const listHtml = (st.results || []).map(r => `
+          <div class="plan-row">
+            <div><strong>${escapeHtml(r.name)}</strong> <span class="mpill" style="margin-left:6px;">${escapeHtml(r.action)}</span></div>
+            <div style="font-size:12.5px;">新增 <strong>${r.added}</strong> 首 · 跳过 ${r.skipped} 首
+              ${(r.errors && r.errors.length) ? `<div style="color:var(--primary);">${escapeHtml(r.errors[0])}</div>` : ''}
+            </div>
+          </div>
+        `).join('');
+        body.innerHTML = `
+          <div style="font-size:14px;font-weight:600;">
+            ${st.running ? `正在同步：${escapeHtml(st.current_bucket || '')}（${st.done_buckets}/${total}）` : (st.error ? '同步失败：' + escapeHtml(st.error) : '全部同步完成！打开手机网易云即可直接听')}
+          </div>
+          <div class="progress-bar"><div class="progress-inner" style="width:${st.running ? Math.max(10, pct) : 100}%;"></div></div>
+          ${listHtml}
+        `;
+        if (!st.running) {
+          clearInterval(state.syncTimer);
+          document.getElementById('confirmSyncBtn').disabled = false;
+          if (!st.error) showToast('同步完成！快打开手机网易云听听吧');
+        }
+      };
+      render();
+      state.syncTimer = setInterval(render, 1200);
+    }
+
+    /* ---------- 新手引导导入与一键拉取我的红心 ---------- */
+    async function onboardImport() {
+      const val = document.getElementById('onboardInput').value.trim();
+      if (!val) { showToast('请先粘贴网易云歌单链接或 ID'); return; }
+      const btn = document.getElementById('onboardImportBtn');
+      btn.disabled = true; btn.textContent = '正在拉取并四维分类（大歌单约需 15 秒）...';
+      try {
+        const res = await api('/api/playlist/refresh', {
+          method: 'POST',
+          body: JSON.stringify({ playlist_input: val, use_llm: false }),
+        });
+        showToast(`导入成功：「${res.playlist_name}」共 ${res.total_songs} 首`);
+        await loadOverview();
+        await loadSongs(1);
+      } catch (e) {
+        showToast('导入失败: ' + e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = '解析并自动分类';
+      }
+    }
+
+    async function loadMyLikedPlaylist() {
+      if (!state.overview || !state.overview.account || !state.overview.account.logged_in) {
+        showToast('请先登录网易云音乐，登录成功后可一键拉取红心歌单');
+        openQrModal();
+        return;
+      }
+      const btn = document.getElementById('loadMyLikedBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '正在拉取并四维分析你的红心歌单...'; }
+      showToast('正在拉取你的「我喜欢的音乐」并做四维分类，请稍候...');
+      try {
+        const res = await api('/api/playlist/load_my_liked', { method: 'POST' });
+        showToast(`加载完成：「${res.playlist_name}」共 ${res.total_songs} 首`);
+        await loadOverview();
+        await loadSongs(1);
+      } catch (e) {
+        showToast('加载失败: ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '登录后一键导入我的「我喜欢的音乐」'; }
+      }
+    }
+
+    /* ---------- 刷新红心与设置 ---------- */
+    function openRefreshModal() { document.getElementById('refreshPlaylistInput').value = ''; openModal('refreshModal'); }
+    async function doRefreshPlaylist() {
+      const btn = document.getElementById('doRefreshBtn');
+      btn.disabled = true; btn.textContent = '正在拉取并四维标注...';
+      try {
+        const res = await api('/api/playlist/refresh', {
+          method: 'POST',
+          body: JSON.stringify({
+            playlist_input: document.getElementById('refreshPlaylistInput').value.trim() || null,
+            use_llm: document.getElementById('refreshUseLlm').checked,
+          }),
+        });
+        closeModal('refreshModal');
+        showToast(`刷新完成：共 ${res.total_songs} 首（新增 ${res.new_songs} 首）`);
+        await loadOverview();
+        await loadSongs(1);
+      } catch (e) { showToast('刷新失败: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = '立即拉取并分类'; }
+    }
+
+    function openSettingsModal() {
+      if (!state.overview) return;
+      document.getElementById('bucketRenameFields').innerHTML = state.overview.buckets.map(b => `
+        <div class="field" style="display:flex;align-items:center;gap:10px;">
+          <span class="dot" style="background:${b.color};"></span>
+          <input type="text" class="bucket-name-input" data-id="${b.id}" value="${escapeHtml(b.name)}" style="max-width:190px;" />
+          <input type="text" class="bucket-desc-input" data-id="${b.id}" value="${escapeHtml(b.description)}" />
+        </div>
+      `).join('');
+      document.getElementById('defaultPrivacyCheck').checked = state.overview.default_privacy !== false;
+      document.getElementById('llmEnabled').checked = !!(state.overview.llm && state.overview.llm.enabled);
+      document.getElementById('llmBaseUrl').value = (state.overview.llm && state.overview.llm.base_url) || 'https://api.deepseek.com/v1';
+      document.getElementById('llmModel').value = (state.overview.llm && state.overview.llm.model) || 'deepseek-chat';
+      document.getElementById('llmApiKey').value = '';
+      openModal('settingsModal');
+    }
+
+    async function saveSettings() {
+      const buckets = [...document.querySelectorAll('.bucket-name-input')].map(inp => ({
+        id: inp.dataset.id,
+        name: inp.value,
+        description: document.querySelector(`.bucket-desc-input[data-id="${inp.dataset.id}"]`).value,
+      }));
+      try {
+        await api('/api/config/buckets', {
+          method: 'POST',
+          body: JSON.stringify({ default_privacy: document.getElementById('defaultPrivacyCheck').checked, buckets }),
+        });
+        await api('/api/config/llm', {
+          method: 'POST',
+          body: JSON.stringify({
+            enabled: document.getElementById('llmEnabled').checked,
+            base_url: document.getElementById('llmBaseUrl').value,
+            model: document.getElementById('llmModel').value,
+            api_key: document.getElementById('llmApiKey').value,
+          }),
+        });
+        closeModal('settingsModal');
+        showToast('配置已保存');
+        await loadOverview();
+        await loadSongs(state.page);
+      } catch (e) { showToast('保存失败: ' + e.message); }
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    }
+    function escapeJs(str) { return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
+
+    (async () => {
+      await loadOverview();
+      await loadSongs(1);
+    })();
+  </script>
+</body>
+</html>
