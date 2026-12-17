@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""网易云音乐 Provider：封装 weapi 加密、手机扫码登录、歌单/歌词拉取与幂等增量写入。"""
+"""网易云音乐 Provider：weapi 加密、默认免疫系统代理、分页查询、业务码校验与差量先加后删同步。"""
 from __future__ import annotations
 
 import base64
 import io
 import json
 import os
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 import qrcode
 import qrcode.image.svg
@@ -29,6 +30,20 @@ PUBKEY_HEX = (
 RSA_E = 0x10001
 BASE62 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://music.163.com/",
+    "Origin": "https://music.163.com",
+}
+
+
+def should_use_env_proxy() -> bool:
+    """默认直连网易云（免疫 SOCKS5 缺失依赖崩溃与海外节点风控），仅显式设置 NETEASE_USE_ENV_PROXY=1 时启用环境代理。"""
+    return os.environ.get("NETEASE_USE_ENV_PROXY", "").strip() == "1"
+
 
 def _aes_cbc_encrypt(text: bytes, key: bytes) -> bytes:
     """AES-128-CBC + PKCS7 加密并返回 Base64 字节串。"""
@@ -39,7 +54,7 @@ def _aes_cbc_encrypt(text: bytes, key: bytes) -> bytes:
     return base64.b64encode(encryptor.update(padded) + encryptor.finalize())
 
 
-def weapi_encrypt(payload: dict[str, Any]) -> dict[str, str]:
+def weapi_encrypt(payload: Dict[str, Any]) -> Dict[str, str]:
     """按网易云 weapi 规范加密请求体。"""
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     sec_key = "".join(BASE62[b % 62] for b in os.urandom(16)).encode("ascii")
@@ -56,18 +71,18 @@ class NeteaseProvider(MusicProvider):
 
     def __init__(self, session_file: Path):
         self.session_file = session_file
-        self.http = requests.Session()
-        self.http.headers.update(
-            {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-                ),
-                "Referer": "https://music.163.com/",
-                "Origin": "https://music.163.com",
-            }
-        )
+        self.http = self.create_worker_session(copy_cookies=False)
         self._load_session()
+
+    def create_worker_session(self, copy_cookies: bool = True) -> requests.Session:
+        """创建线程隔离的 requests.Session，统一遵循 trust_env 代理策略。"""
+        sess = requests.Session()
+        sess.trust_env = should_use_env_proxy()
+        sess.headers.update(DEFAULT_HEADERS)
+        if copy_cookies and hasattr(self, "http"):
+            for c in self.http.cookies:
+                sess.cookies.set(c.name, c.value, domain=c.domain or ".music.163.com")
+        return sess
 
     def _load_session(self) -> None:
         """从本地加载已保存的登录 Cookie。"""
@@ -82,7 +97,7 @@ class NeteaseProvider(MusicProvider):
             pass
 
     def _save_session(self) -> None:
-        """将当前会话 Cookie 持久化到本地文件（不上传任何第三方）。"""
+        """原子持久化会话 Cookie 到本地文件，POSIX 下权限设为 0600。"""
         self.session_file.parent.mkdir(parents=True, exist_ok=True)
         cookies_dict = {c.name: c.value for c in self.http.cookies}
         payload = {
@@ -90,9 +105,28 @@ class NeteaseProvider(MusicProvider):
             "updated_at": int(time.time()),
             "cookies": cookies_dict,
         }
-        self.session_file.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        tmp = self.session_file.with_name(
+            f"{self.session_file.name}.{os.getpid()}.{threading.get_ident()}.tmp"
         )
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            if os.name == "posix":
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+            tmp.replace(self.session_file)
+            if os.name == "posix":
+                try:
+                    os.chmod(self.session_file, 0o600)
+                except OSError:
+                    pass
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
     def clear_session(self) -> None:
         """退出登录并清除本地会话文件。"""
@@ -101,11 +135,9 @@ class NeteaseProvider(MusicProvider):
             self.session_file.unlink()
 
     def _csrf(self) -> str:
-        """提取当前会话中的 __csrf 令牌。"""
         return self.http.cookies.get("__csrf") or ""
 
-    def _post_weapi(self, path: str, payload: dict[str, Any], timeout: int = 15) -> dict[str, Any]:
-        """发送 weapi POST 请求并自动带上 csrf_token。"""
+    def _post_weapi(self, path: str, payload: Dict[str, Any], timeout: int = 15) -> Dict[str, Any]:
         csrf = self._csrf()
         body = dict(payload)
         body.setdefault("csrf_token", csrf)
@@ -119,15 +151,14 @@ class NeteaseProvider(MusicProvider):
 
     # ---------- 扫码登录（type=3 新通道）与 Cookie 直连 ----------
 
-    def create_qr_login(self) -> dict[str, Any]:
+    def create_qr_login(self) -> Dict[str, Any]:
         """申请新版 type=3 扫码登录 unikey 并生成纯矢量 SVG 二维码。"""
-        # 补齐标准网页端环境 Cookie，降低触发 8821 风险
         if not self.http.cookies.get("os"):
             self.http.cookies.set("os", "pc", domain=".music.163.com")
             self.http.cookies.set("appver", "3.0.18", domain=".music.163.com")
         res = self._post_weapi("/weapi/login/qrcode/unikey", {"type": 3})
         unikey = res.get("unikey")
-        if not unikey:
+        if res.get("code") != 200 or not unikey:
             raise RuntimeError(f"获取扫码 unikey 失败: {res}")
         qr_url = f"https://music.163.com/login?codekey={unikey}"
         qr = qrcode.QRCode(border=2, box_size=8)
@@ -136,14 +167,13 @@ class NeteaseProvider(MusicProvider):
         img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
         buf = io.BytesIO()
         img.save(buf)
-        svg_str = buf.getvalue().decode("utf-8")
         return {
             "unikey": unikey,
             "qr_url": qr_url,
-            "qr_svg": svg_str,
+            "qr_svg": buf.getvalue().decode("utf-8"),
         }
 
-    def check_qr_login(self, unikey: str) -> dict[str, Any]:
+    def check_qr_login(self, unikey: str) -> Dict[str, Any]:
         """轮询扫码登录状态：800过期 / 801待扫码 / 802待确认 / 803成功 / 8821风控。"""
         res = self._post_weapi(
             "/weapi/login/qrcode/client/login",
@@ -161,13 +191,13 @@ class NeteaseProvider(MusicProvider):
             "avatar": res.get("avatarUrl") or "",
         }
 
-    def login_with_cookie(self, raw_cookie: str) -> dict[str, Any]:
-        """支持用户粘贴纯 MUSIC_U 值或完整 Cookie 字符串直连登录（零扫码风控）。"""
+    def login_with_cookie(self, raw_cookie: str) -> Dict[str, Any]:
+        """支持粘贴纯 MUSIC_U 值或完整 Cookie 字符串直连登录。"""
         text = (raw_cookie or "").strip()
         if not text:
             raise ValueError("请粘贴 MUSIC_U 或完整 Cookie 内容")
 
-        parsed: dict[str, str] = {}
+        parsed: Dict[str, str] = {}
         if "=" in text:
             for part in text.replace("\n", ";").split(";"):
                 part = part.strip()
@@ -178,20 +208,17 @@ class NeteaseProvider(MusicProvider):
                     if k:
                         parsed[k] = v
         else:
-            # 用户直接粘贴了纯 MUSIC_U 的值
             parsed["MUSIC_U"] = text.strip('"')
 
         if not parsed.get("MUSIC_U"):
             raise ValueError("未检测到 MUSIC_U 字段，请确认复制的是 music.163.com 下的 MUSIC_U")
 
-        # 写入会话并验证账号有效性
         self.http.cookies.clear()
         parsed.setdefault("os", "pc")
         parsed.setdefault("appver", "3.0.18")
         for k, v in parsed.items():
             self.http.cookies.set(k, v, domain=".music.163.com")
 
-        # 若未提供 __csrf，访问一次官网主页自动补齐
         if not self.http.cookies.get("__csrf"):
             try:
                 self.http.get("https://music.163.com/", timeout=10)
@@ -206,8 +233,7 @@ class NeteaseProvider(MusicProvider):
         self._save_session()
         return status
 
-    def get_login_status(self) -> dict[str, Any]:
-        """检查本地 Cookie 是否有效并返回当前账号信息。"""
+    def get_login_status(self) -> Dict[str, Any]:
         if not self.http.cookies.get("MUSIC_U"):
             return {"logged_in": False}
         try:
@@ -225,29 +251,39 @@ class NeteaseProvider(MusicProvider):
             pass
         return {"logged_in": False}
 
-    # ---------- 歌单与歌词读取 ----------
+    # ---------- 歌单与歌词读取（严格校验业务码） ----------
 
-    def fetch_playlist_tracks(self, playlist_id: str | int) -> dict[str, Any]:
-        """拉取指定歌单的全部曲目元数据（支持公开与已登录私密歌单）。"""
+    def fetch_playlist_tracks(self, playlist_id: str | int) -> Dict[str, Any]:
+        """拉取指定歌单全部曲目元数据，并严格校验歌单详情与分批歌曲详情业务码。"""
         pid = int(str(playlist_id).strip())
-        # 优先尝试 v6 公开/会话接口，兼容全量 trackIds
         resp = self.http.get(
             f"https://music.163.com/api/v6/playlist/detail?id={pid}", timeout=20
         )
         resp.raise_for_status()
         detail = resp.json()
+        detail_code = detail.get("code")
         pl = detail.get("playlist") or {}
         track_ids = [item["id"] for item in (pl.get("trackIds") or [])]
 
-        # 若登录态下需要通过 weapi 拉取私密歌单
-        if not track_ids and self.http.cookies.get("MUSIC_U"):
+        # 若已登录且首次拉取无权/为空，尝试通过 weapi 会话通道读取私密歌单
+        if (detail_code != 200 or not track_ids) and self.http.cookies.get("MUSIC_U"):
             detail = self._post_weapi(
                 "/weapi/v6/playlist/detail", {"id": pid, "n": 1000, "s": 8}
             )
+            detail_code = detail.get("code")
             pl = detail.get("playlist") or {}
             track_ids = [item["id"] for item in (pl.get("trackIds") or [])]
 
-        songs: list[dict[str, Any]] = []
+        if detail_code != 200:
+            msg = detail.get("message") or detail.get("msg") or "接口返回异常"
+            raise RuntimeError(f"拉取歌单 {pid} 失败（code={detail_code}）：{msg}")
+
+        if not track_ids:
+            raise RuntimeError(
+                f"歌单 {pid} 未返回任何曲目：该歌单可能为空、不存在或设为私密（请先登录网易云后再拉取）"
+            )
+
+        songs: List[Dict[str, Any]] = []
         batch_size = 300
         for i in range(0, len(track_ids), batch_size):
             batch = track_ids[i : i + batch_size]
@@ -257,7 +293,13 @@ class NeteaseProvider(MusicProvider):
                 timeout=20,
             )
             r.raise_for_status()
-            for s in r.json().get("songs") or []:
+            batch_json = r.json()
+            if batch_json.get("code") != 200:
+                msg = batch_json.get("message") or batch_json.get("msg") or "批量歌曲详情接口异常"
+                raise RuntimeError(
+                    f"拉取歌曲详情第 {i // batch_size + 1} 批失败（code={batch_json.get('code')}）：{msg}"
+                )
+            for s in batch_json.get("songs") or []:
                 songs.append(
                     {
                         "id": s.get("id"),
@@ -280,6 +322,9 @@ class NeteaseProvider(MusicProvider):
             if i + batch_size < len(track_ids):
                 time.sleep(0.25)
 
+        if not songs:
+            raise RuntimeError(f"歌单 {pid} 的歌曲详情拉取为空，请稍后重试")
+
         return {
             "playlist_id": pid,
             "name": pl.get("name") or f"歌单_{pid}",
@@ -290,55 +335,86 @@ class NeteaseProvider(MusicProvider):
             "songs": songs,
         }
 
-    def fetch_song_lyric(self, song_id: int) -> str:
-        """获取单首歌曲歌词纯文本（用于高精度语种与纯音乐识别）。"""
-        resp = self.http.get(
+    def fetch_song_lyric(
+        self, song_id: int, session: Optional[requests.Session] = None
+    ) -> str:
+        """获取单首歌曲歌词纯文本（支持传入线程隔离 Session）。"""
+        client = session or self.http
+        resp = client.get(
             f"https://music.163.com/api/song/lyric?id={song_id}&lv=1", timeout=10
         )
         resp.raise_for_status()
         data = resp.json()
+        if data.get("code") != 200:
+            raise RuntimeError(f"歌词接口返回 code={data.get('code')}")
         if data.get("nolyric"):
             return "__NOLYRIC__"
         return (data.get("lrc") or {}).get("lyric") or ""
 
-    # ---------- 歌单管理与增量写入 ----------
+    # ---------- 歌单管理与安全同步（分页查询 + 差量先加后删） ----------
 
-    def list_user_playlists(self) -> list[dict[str, Any]]:
-        """获取当前登录用户创建的全部歌单列表。"""
+    def list_user_playlists(self) -> List[Dict[str, Any]]:
+        """分页拉取当前登录用户创建的全部歌单列表，突破 200 个歌单上限。"""
         status = self.get_login_status()
         if not status.get("logged_in"):
-            raise PermissionError("尚未登录网易云音乐，请先扫码登录。")
+            raise PermissionError("尚未登录网易云音乐，请先登录。")
         uid = status["user_id"]
-        res = self._post_weapi(
-            "/weapi/user/playlist",
-            {"uid": uid, "limit": 200, "offset": 0, "includeVideo": False},
-        )
-        result = []
-        for pl in res.get("playlist") or []:
-            creator = pl.get("creator") or {}
-            if creator.get("userId") == uid:
-                result.append(
-                    {
-                        "id": pl.get("id"),
-                        "name": pl.get("name"),
-                        "trackCount": pl.get("trackCount", 0),
-                        "privacy": pl.get("privacy", 0),
-                        "specialType": pl.get("specialType", 0),
-                    }
-                )
+
+        result: List[Dict[str, Any]] = []
+        seen_ids = set()
+        offset = 0
+        limit = 100
+        max_pages = 50
+
+        for _ in range(max_pages):
+            res = self._post_weapi(
+                "/weapi/user/playlist",
+                {"uid": uid, "limit": limit, "offset": offset, "includeVideo": False},
+            )
+            if res.get("code") != 200:
+                raise RuntimeError(f"获取用户歌单列表失败（code={res.get('code')}）：{res}")
+            page_items = res.get("playlist") or []
+            if not page_items:
+                break
+
+            new_in_page = 0
+            for pl in page_items:
+                pid = pl.get("id")
+                if pid in seen_ids:
+                    continue
+                seen_ids.add(pid)
+                new_in_page += 1
+                creator = pl.get("creator") or {}
+                if creator.get("userId") == uid:
+                    result.append(
+                        {
+                            "id": pid,
+                            "name": pl.get("name"),
+                            "trackCount": pl.get("trackCount", 0),
+                            "privacy": pl.get("privacy", 0),
+                            "specialType": pl.get("specialType", 0),
+                        }
+                    )
+
+            more = res.get("more")
+            if more is False or len(page_items) < limit or new_in_page == 0:
+                break
+            offset += len(page_items)
+            time.sleep(0.2)
+
         return result
 
-    def get_playlist_track_ids(self, playlist_id: str | int) -> list[int]:
-        """拉取指定歌单当前已有的全部歌曲 ID，用于幂等去重。"""
+    def get_playlist_track_ids(self, playlist_id: str | int) -> List[int]:
         pid = int(playlist_id)
         res = self._post_weapi(
             "/weapi/v6/playlist/detail", {"id": pid, "n": 1000, "s": 0}
         )
+        if res.get("code") != 200:
+            raise RuntimeError(f"读取目标歌单 {pid} 失败（code={res.get('code')}）")
         pl = res.get("playlist") or {}
         return [item["id"] for item in (pl.get("trackIds") or [])]
 
-    def create_playlist(self, name: str, privacy: bool = True) -> dict[str, Any]:
-        """在当前账号下创建新歌单（privacy=True 表示隐私歌单 privacy='10'）。"""
+    def create_playlist(self, name: str, privacy: bool = True) -> Dict[str, Any]:
         res = self._post_weapi(
             "/weapi/playlist/create",
             {
@@ -357,14 +433,13 @@ class NeteaseProvider(MusicProvider):
         }
 
     def sync_tracks_incremental(
-        self, playlist_id: str | int, target_track_ids: list[int]
-    ) -> dict[str, Any]:
+        self, playlist_id: str | int, target_track_ids: List[int]
+    ) -> Dict[str, Any]:
         """幂等增量写入歌曲到目标歌单（分批 50 首 + 限速 + 自动去重）。"""
         pid = int(playlist_id)
         existing = set(self.get_playlist_track_ids(pid))
-        # 过滤已存在歌曲并保持去重顺序；倒序分批写入使最新收藏排在顶部
         seen = set()
-        to_add: list[int] = []
+        to_add: List[int] = []
         for tid in target_track_ids:
             if tid not in existing and tid not in seen:
                 seen.add(tid)
@@ -373,10 +448,9 @@ class NeteaseProvider(MusicProvider):
         if not to_add:
             return {"playlist_id": pid, "added": 0, "skipped": len(target_track_ids), "errors": []}
 
-        # 网易云 add 接口会把传入歌曲插到歌单顶部，因此反向分批写入可维持原收藏顺序
         to_add_ordered = list(reversed(to_add))
         added = 0
-        errors: list[str] = []
+        errors: List[str] = []
         batch_size = 50
 
         for i in range(0, len(to_add_ordered), batch_size):
@@ -393,7 +467,6 @@ class NeteaseProvider(MusicProvider):
                     timeout=20,
                 )
                 if res.get("code") in (200, 502):
-                    # 502 表示部分曲目已存在，视为幂等成功
                     added += len(batch)
                 else:
                     errors.append(f"批次 {i // batch_size + 1} 返回异常: {res}")
@@ -411,52 +484,33 @@ class NeteaseProvider(MusicProvider):
         }
 
     def replace_playlist_tracks(
-        self, playlist_id: str | int, target_track_ids: list[int]
-    ) -> dict[str, Any]:
-        """覆写刷新指定歌单（仅用于「· 随心听」临时场景歌单：先清旧曲，再写入新筛选组合）。"""
+        self, playlist_id: str | int, target_track_ids: List[int]
+    ) -> Dict[str, Any]:
+        """差量覆写刷新目标歌单：严格先补齐新曲、全部成功后再删多余旧曲，防止风控中断导致歌单被清空。"""
         pid = int(playlist_id)
         existing = self.get_playlist_track_ids(pid)
-        errors: list[str] = []
-        removed = 0
-        batch_size = 50
+        existing_set = set(existing)
 
-        # 1. 分批移除旧曲
-        for i in range(0, len(existing), batch_size):
-            batch = existing[i : i + batch_size]
-            try:
-                res = self._post_weapi(
-                    "/weapi/playlist/manipulate/tracks",
-                    {
-                        "op": "del",
-                        "pid": pid,
-                        "trackIds": json.dumps(batch),
-                        "imme": "true",
-                    },
-                    timeout=20,
-                )
-                if res.get("code") == 200:
-                    removed += len(batch)
-                else:
-                    errors.append(f"清理旧曲批次 {i // batch_size + 1} 异常: {res}")
-            except Exception as exc:
-                errors.append(f"清理旧曲批次 {i // batch_size + 1} 失败: {exc}")
-            if i + batch_size < len(existing):
-                time.sleep(0.6)
-
-        if existing:
-            time.sleep(0.6)
-
-        # 2. 写入新组合曲目
-        dedup_ids: list[int] = []
+        dedup_target: List[int] = []
         seen = set()
         for tid in target_track_ids:
             if tid not in seen:
                 seen.add(tid)
-                dedup_ids.append(tid)
+                dedup_target.append(tid)
+        target_set = set(dedup_target)
 
+        to_add = [tid for tid in dedup_target if tid not in existing_set]
+        to_remove = [tid for tid in existing if tid not in target_set]
+
+        errors: List[str] = []
         added = 0
-        for i in range(0, len(dedup_ids), batch_size):
-            batch = list(reversed(dedup_ids))[i : i + batch_size]
+        removed = 0
+        batch_size = 50
+
+        # 第一步：先补齐缺失的新曲
+        to_add_ordered = list(reversed(to_add))
+        for i in range(0, len(to_add_ordered), batch_size):
+            batch = to_add_ordered[i : i + batch_size]
             try:
                 res = self._post_weapi(
                     "/weapi/playlist/manipulate/tracks",
@@ -474,12 +528,50 @@ class NeteaseProvider(MusicProvider):
                     errors.append(f"写入新曲批次 {i // batch_size + 1} 异常: {res}")
             except Exception as exc:
                 errors.append(f"写入新曲批次 {i // batch_size + 1} 失败: {exc}")
-            if i + batch_size < len(dedup_ids):
+            if i + batch_size < len(to_add_ordered):
                 time.sleep(0.7)
+
+        # 如果新增阶段出现任何报错，为保护原歌单安全，直接中止删除阶段
+        if errors:
+            errors.append("写入阶段存在异常，已自动中止删除旧曲以保护原歌单不被清空")
+            return {
+                "playlist_id": pid,
+                "removed": 0,
+                "added": added,
+                "skipped": len(dedup_target) - len(to_add),
+                "errors": errors,
+            }
+
+        if to_add and to_remove:
+            time.sleep(0.6)
+
+        # 第二步：新增全部成功后，再清理多余旧曲
+        for i in range(0, len(to_remove), batch_size):
+            batch = to_remove[i : i + batch_size]
+            try:
+                res = self._post_weapi(
+                    "/weapi/playlist/manipulate/tracks",
+                    {
+                        "op": "del",
+                        "pid": pid,
+                        "trackIds": json.dumps(batch),
+                        "imme": "true",
+                    },
+                    timeout=20,
+                )
+                if res.get("code") == 200:
+                    removed += len(batch)
+                else:
+                    errors.append(f"清理多余旧曲批次 {i // batch_size + 1} 异常: {res}")
+            except Exception as exc:
+                errors.append(f"清理多余旧曲批次 {i // batch_size + 1} 失败: {exc}")
+            if i + batch_size < len(to_remove):
+                time.sleep(0.6)
 
         return {
             "playlist_id": pid,
             "removed": removed,
             "added": added,
+            "skipped": len(dedup_target) - len(to_add),
             "errors": errors,
         }
