@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """音乐平台 Provider 抽象层，预留网易云、QQ音乐、酷狗等多平台适配能力。"""
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from typing import Any
 
