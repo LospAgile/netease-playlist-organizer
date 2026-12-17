@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""歌单自动整理工具本地 FastAPI 后端服务（通用开源版：零硬编码个人数据）。"""
+"""歌单自动整理工具本地 FastAPI 后端服务（Python 3.9+ 兼容，防冲空、安全短链、红心保护、线程隔离）。"""
 from __future__ import annotations
 
 import re
@@ -9,7 +9,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -26,10 +27,10 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 store = LocalStore(ROOT_DIR)
 provider = NeteaseProvider(store.session_file)
 
-app = FastAPI(title="歌单自动整理器 · Netease Playlist Organizer", version="1.0.0")
+app = FastAPI(title="歌单自动整理器 · Netease Playlist Organizer", version="1.1.0")
 
 _sync_lock = threading.Lock()
-_sync_state: dict[str, Any] = {
+_sync_state: Dict[str, Any] = {
     "running": False,
     "started_at": None,
     "finished_at": None,
@@ -40,25 +41,134 @@ _sync_state: dict[str, Any] = {
     "error": None,
 }
 
-LANG_ORDER = ["国语", "英语", "粤语", "韩语", "日语", "闽南语", "法语", "西班牙语", "泰语", "无歌词", "其他外语"]
-MOOD_ORDER = ["活泼轻快", "抒情治愈", "松弛慵懒", "深情伤感", "燃向提神"]
-GENRE_ORDER = ["流行", "民谣与独立", "R&B与律动", "摇滚与乐队", "乡村与原声", "舞曲与K-Pop", "爵士与拉丁香颂", "古风与国风", "纯音乐与器乐"]
+LANG_ORDER = list(kb.VALID_LANGUAGES)
+MOOD_ORDER = list(kb.VALID_MOODS)
+GENRE_ORDER = list(kb.VALID_GENRES)
 TAG_ORDER = ["影视OST", "怀旧金曲", "沉底老歌", "现场与翻唱", "近年新歌"]
 
-
-def extract_playlist_id(raw: str | int) -> int:
-    """从纯数字 ID 或网易云歌单分享链接中提取数字 ID。"""
-    text = str(raw).strip()
-    m = re.search(r"[?&]id=(\d+)", text)
-    if m:
-        return int(m.group(1))
-    m2 = re.search(r"(\d{5,})", text)
-    if m2:
-        return int(m2.group(1))
-    raise ValueError("无法识别有效的网易云歌单 ID 或分享链接")
+ALLOWED_NETEASE_DOMAINS = ("163.com", "163cn.tv")
 
 
-def _song_year(publish_time: int | None) -> str:
+def _is_allowed_netease_host(hostname: Optional[str]) -> bool:
+    """校验主机名是否在网易云白名单域名（163.com / 163cn.tv 及其子域）内。"""
+    if not hostname:
+        return False
+    host = hostname.lower().strip(".")
+    for dom in ALLOWED_NETEASE_DOMAINS:
+        if host == dom or host.endswith("." + dom):
+            return True
+    return False
+
+
+def _extract_id_from_netease_url(url: str) -> Optional[int]:
+    """从标准网易云歌单 URL 中提取歌单 ID。"""
+    parsed = urlparse(url)
+    if not _is_allowed_netease_host(parsed.hostname):
+        return None
+    # 兼容 hash 路由（如 https://music.163.com/#/playlist?id=3778678）与标准查询参数
+    for candidate in (url, parsed.query, parsed.fragment, parsed.path):
+        if not candidate:
+            continue
+        m = re.search(r"(?:[?&]|^)id=(\d{4,})", candidate)
+        if m:
+            return int(m.group(1))
+        m2 = re.search(r"/playlist/(\d{4,})", candidate)
+        if m2:
+            return int(m2.group(1))
+    return None
+
+
+def _resolve_short_netease_url(short_url: str, max_hops: int = 6) -> str:
+    """在 163cn.tv / 163.com 白名单域名内安全追踪重定向，防止 SSRF 或跨站跳转。"""
+    sess = provider.create_worker_session(copy_cookies=False)
+    current = short_url
+    try:
+        for _ in range(max_hops):
+            parsed = urlparse(current)
+            if parsed.scheme not in ("http", "https") or not _is_allowed_netease_host(parsed.hostname):
+                raise ValueError(f"短链跳转目标不在网易云白名单域名内: {parsed.hostname or current}")
+            if _extract_id_from_netease_url(current) is not None:
+                return current
+            resp = sess.get(current, allow_redirects=False, timeout=10)
+            loc = resp.headers.get("Location") or resp.headers.get("location")
+            if resp.status_code in (301, 302, 303, 307, 308) and loc:
+                next_url = urljoin(current, loc.strip())
+                next_host = urlparse(next_url).hostname
+                if not _is_allowed_netease_host(next_host):
+                    raise ValueError(f"短链重定向被安全拦截（非网易云域名）: {next_host}")
+                current = next_url
+                continue
+            # 某些分享落地页会在 HTML meta/script 中给出完整 music.163.com/playlist?id= 链接
+            if resp.status_code == 200 and resp.text:
+                m = re.search(
+                    r"https?://(?:[a-z0-9-]+\.)?163\.com/[^\s\"'<>]*(?:playlist\?[^\s\"'<>]*id=\d+|/playlist/\d+)",
+                    resp.text,
+                    re.I,
+                )
+                if m:
+                    return m.group(0)
+            break
+    finally:
+        sess.close()
+    return current
+
+
+def extract_playlist_id(raw: Any) -> int:
+    """
+    安全提取网易云歌单 ID：
+    1. 纯数字输入（^\d{5,}$）直接识别；
+    2. 含 163.com / 163cn.tv 链接时直接解析或白名单内追踪短链重定向；
+    3. 严禁从任意中文标题文案或非网易云链接中误抓数字。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("请输入网易云歌单分享链接或纯数字歌单 ID")
+
+    # 1. 纯数字歌单 ID
+    if re.fullmatch(r"\d{5,}", text):
+        return int(text)
+
+    # 2. 提取文本中的 URL 并严格校验白名单域名
+    urls = re.findall(r"https?://[^\s<>\"'，。！？；、）】]+", text, re.I)
+    netease_urls = []
+    for u in urls:
+        cleaned = u.rstrip(").,;!?]}'\"")
+        if _is_allowed_netease_host(urlparse(cleaned).hostname):
+            netease_urls.append(cleaned)
+
+    if not netease_urls:
+        # 兼容不带协议头的纯网易云域名路径（如 music.163.com/playlist?id=... 或 163cn.tv/xxxx）
+        bare = re.findall(
+            r"\b(?:(?:y\.)?music\.163\.com|163cn\.tv)/[^\s<>\"'，。！？；、）】]+",
+            text,
+            re.I,
+        )
+        netease_urls = [f"https://{b.rstrip(').,;!?]}')}" for b in bare]
+
+    if not netease_urls:
+        raise ValueError(
+            "未识别到有效的网易云歌单链接（支持 music.163.com / y.music.163.com / 163cn.tv）或纯数字歌单 ID"
+        )
+
+    last_err: Optional[Exception] = None
+    for u in netease_urls:
+        pid = _extract_id_from_netease_url(u)
+        if pid is not None:
+            return pid
+        try:
+            final_url = _resolve_short_netease_url(u)
+            pid = _extract_id_from_netease_url(final_url)
+            if pid is not None:
+                return pid
+        except Exception as exc:
+            last_err = exc
+
+    if last_err:
+        raise ValueError(f"解析网易云分享短链失败：{last_err}")
+    raise ValueError("链接中未找到歌单 ID（请确认粘贴的是歌单链接而非单曲链接）")
+
+
+def _song_year(publish_time: Optional[int]) -> str:
     if not publish_time or publish_time <= 0:
         return "-"
     try:
@@ -67,47 +177,90 @@ def _song_year(publish_time: int | None) -> str:
         return "-"
 
 
-def enrich_lyrics_for_songs(songs: list[dict[str, Any]]) -> int:
-    """为港乐双语或中英混合曲目并发补齐歌词特征缓存，大幅提升粤语与双语识别准确率。"""
+def _needs_lyric_enrichment(song: Dict[str, Any]) -> bool:
+    """判断单曲是否需要补拉歌词以精确区分语种（双语港乐 / 纯数字歌名 / 双语明星英文歌）。"""
+    arts = song.get("artists") or []
+    name = (song.get("name") or "").strip()
+    arts_lower = {a.lower() for a in arts}
+
+    # 1. 香港/粤语双语歌手
+    if any(a in kb.HK_ARTISTS for a in arts):
+        return True
+    # 2. 纯数字或无汉字无字母歌名（例如 99 - TizzyT）
+    if name and not re.search(r"[\u4e00-\u9fffA-Za-z\u3040-\u30ff\uac00-\ud7af]", name):
+        return True
+    # 3. 歌名无汉字但歌手含中文，或华语英文艺名歌手（TizzyT 等）唱非汉字歌名
+    has_han_name = bool(re.search(r"[\u4e00-\u9fff]", name))
+    if not has_han_name and (
+        bool(re.search(r"[\u4e00-\u9fff]", " ".join(arts)))
+        or bool(arts_lower & kb.CHINESE_ENGLISH_NAME_LOWER)
+    ):
+        return True
+    # 4. K-Pop / 双语外语艺人唱无韩文/无假名的拉丁歌名（例如 ROSÉ APT. / BTS Dynamite / G-DRAGON TAKE ME / Shakira / Céline Dion）
+    bilingual_stars = {"shakira", "céline dion", "celine dion", "camila cabello"}
+    if not has_han_name and not re.search(r"[\uac00-\ud7af\u3040-\u30ff]", name):
+        if (arts_lower & kb.KPOP_UPBEAT_LOWER) or (arts_lower & kb.KR_BALLAD_LOWER) or (arts_lower & bilingual_stars):
+            return True
+    return False
+
+
+def enrich_lyrics_for_songs(songs: List[Dict[str, Any]]) -> int:
+    """使用 threading.local() 线程隔离 Session 并发补齐关键歌曲歌词，5 线程 + 退避重试。"""
     lyrics_cache = store.get_lyrics_cache()
     need = []
     for s in songs:
         sid = str(s["id"])
         if sid in lyrics_cache:
             continue
-        arts = s.get("artists") or []
-        name = s.get("name") or ""
-        is_hk = any(a in kb.HK_ARTISTS for a in arts)
-        en_zh = (not re.search(r"[\u4e00-\u9fff]", name)) and bool(
-            re.search(r"[\u4e00-\u9fff]", " ".join(arts))
-        )
-        if is_hk or en_zh:
-            need.append(s["id"])
+        if _needs_lyric_enrichment(s):
+            need.append(int(s["id"]))
 
     if not need:
         return 0
 
-    def _fetch(tid: int):
+    thread_local = threading.local()
+    created_sessions: List[Any] = []
+    sess_lock = threading.Lock()
+
+    def _get_thread_session():
+        sess = getattr(thread_local, "session", None)
+        if sess is None:
+            sess = provider.create_worker_session(copy_cookies=False)
+            thread_local.session = sess
+            with sess_lock:
+                created_sessions.append(sess)
+        return sess
+
+    def _fetch(tid: int) -> Tuple[str, str]:
+        sess = _get_thread_session()
         for attempt in range(2):
             try:
-                return str(tid), provider.fetch_song_lyric(tid)
+                return str(tid), provider.fetch_song_lyric(tid, session=sess)
             except Exception:
                 if attempt == 0:
                     time.sleep(0.35)
         return str(tid), ""
 
     fetched = 0
-    with ThreadPoolExecutor(max_workers=5) as ex:
-        for fut in as_completed(ex.submit(_fetch, tid) for tid in need):
-            sid, lrc = fut.result()
-            if lrc:
-                lyrics_cache[sid] = lrc
-                fetched += 1
+    try:
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            for fut in as_completed(ex.submit(_fetch, tid) for tid in need):
+                sid, lrc = fut.result()
+                if lrc:
+                    lyrics_cache[sid] = lrc
+                    fetched += 1
+    finally:
+        for sess in created_sessions:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
     store.save_lyrics_cache(lyrics_cache)
     return fetched
 
 
-def _current_playlist() -> tuple[dict[str, Any], int | None, dict[str, Any] | None]:
+def _current_playlist() -> Tuple[Dict[str, Any], Optional[int], Optional[Dict[str, Any]]]:
     cfg = store.get_buckets_config()
     pid = cfg.get("source_playlist_id")
     if not pid:
@@ -115,7 +268,7 @@ def _current_playlist() -> tuple[dict[str, Any], int | None, dict[str, Any] | No
     return cfg, int(pid), store.get_playlist(pid)
 
 
-def _build_enriched_songs() -> list[dict[str, Any]]:
+def _build_enriched_songs() -> List[Dict[str, Any]]:
     _, _, pl = _current_playlist()
     songs = (pl or {}).get("songs") or []
     cls_map = store.get_classifications()
@@ -156,7 +309,7 @@ def _build_enriched_songs() -> list[dict[str, Any]]:
 
 
 def _matches(
-    item: dict[str, Any],
+    item: Dict[str, Any],
     *,
     bucket: str = "all",
     language: str = "all",
@@ -164,7 +317,7 @@ def _matches(
     genre: str = "all",
     tag: str = "all",
     q_low: str = "",
-    ignore_dim: str | None = None,
+    ignore_dim: Optional[str] = None,
 ) -> bool:
     if ignore_dim != "bucket" and bucket != "all" and item["bucket_id"] != bucket:
         return False
@@ -183,14 +336,14 @@ def _matches(
     return True
 
 
-def _sort_facet_items(counter: Counter, order_list: list[str]) -> list[dict[str, Any]]:
+def _sort_facet_items(counter: Counter, order_list: List[str]) -> List[Dict[str, Any]]:
     order_map = {k: i for i, k in enumerate(order_list)}
     keys = sorted(counter.keys(), key=lambda k: (order_map.get(k, 999), -counter[k]))
     return [{"value": k, "count": counter[k]} for k in keys if counter[k] > 0]
 
 
 def _compute_facets(
-    all_items: list[dict[str, Any]],
+    all_items: List[Dict[str, Any]],
     *,
     bucket: str,
     language: str,
@@ -198,7 +351,7 @@ def _compute_facets(
     genre: str,
     tag: str,
     q_low: str,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     lang_c, mood_c, genre_c, tag_c = Counter(), Counter(), Counter(), Counter()
     lang_total = mood_total = genre_total = tag_total = 0
 
@@ -225,21 +378,23 @@ def _compute_facets(
     }
 
 
-def _import_and_classify_playlist(pid: int, use_llm: bool = False) -> dict[str, Any]:
-    """拉取指定网易云歌单并执行歌词补齐与四维分类。"""
+def _import_and_classify_playlist(pid: int, use_llm: bool = False) -> Dict[str, Any]:
+    """严格先拉取并确认非空，再更新 source_playlist_id 与本地缓存，避免失败冲空已有工作区。"""
     cfg = store.get_buckets_config()
-    cfg["source_playlist_id"] = pid
-    store.save_buckets_config(cfg)
-
     old_pl = store.get_playlist(pid)
     old_ids = {s["id"] for s in (old_pl or {}).get("songs") or []}
 
+    # 第一步：拉取并校验业务码与非空（失败直接抛异常，绝不改动当前 source_playlist_id）
     new_pl = provider.fetch_playlist_tracks(pid)
     songs = new_pl.get("songs") or []
     if not songs:
         raise RuntimeError(
-            "未拉取到任何歌曲：该歌单可能设为私密，或当前开启了全局代理被网易云拦截。请关闭代理并先在右上角登录后再点「一键导入我的红心歌单」。"
+            "未拉取到任何歌曲：该歌单可能设为私密，或当前网络被网易云拦截。请先在右上角登录后再点「一键导入我的红心歌单」。"
         )
+
+    # 第二步：确认成功后再持久化配置与歌单缓存
+    cfg["source_playlist_id"] = pid
+    store.save_buckets_config(cfg)
     store.save_playlist(new_pl)
     new_count = sum(1 for s in songs if s["id"] not in old_ids)
 
@@ -264,29 +419,29 @@ def _import_and_classify_playlist(pid: int, use_llm: bool = False) -> dict[str, 
     }
 
 
-# ---------- 请求模型 ----------
+# ---------- Pydantic 请求模型（全量使用 Optional/List 兼容 Python 3.9） ----------
 
 class SongPatchBody(BaseModel):
-    bucket_id: str | None = None
-    language: str | None = None
-    mood: str | None = None
-    genre: str | None = None
+    bucket_id: Optional[str] = None
+    language: Optional[str] = None
+    mood: Optional[str] = None
+    genre: Optional[str] = None
 
 
 class RefreshBody(BaseModel):
-    playlist_input: str | None = None
+    playlist_input: Optional[str] = None
     use_llm: bool = False
 
 
 class BucketRenameItem(BaseModel):
     id: str
     name: str
-    description: str | None = None
+    description: Optional[str] = None
 
 
 class BucketsUpdateBody(BaseModel):
     default_privacy: bool = True
-    buckets: list[BucketRenameItem]
+    buckets: List[BucketRenameItem]
 
 
 class LLMConfigBody(BaseModel):
@@ -298,7 +453,7 @@ class LLMConfigBody(BaseModel):
 
 class SyncExecuteBody(BaseModel):
     privacy: bool = True
-    bucket_ids: list[str] | None = None
+    bucket_ids: Optional[List[str]] = None
 
 
 class CustomSyncBody(BaseModel):
@@ -432,6 +587,13 @@ def api_update_song_meta(song_id: int, body: SongPatchBody):
         valid = {b["id"] for b in (cfg.get("buckets") or [])}
         if body.bucket_id not in valid:
             raise HTTPException(status_code=400, detail="无效的歌单分类 ID")
+    if body.language and body.language not in kb.VALID_LANGUAGES:
+        raise HTTPException(status_code=400, detail="无效的语种选项")
+    if body.mood and body.mood not in kb.VALID_MOODS:
+        raise HTTPException(status_code=400, detail="无效的情绪选项")
+    if body.genre and body.genre not in kb.VALID_GENRES:
+        raise HTTPException(status_code=400, detail="无效的曲风选项")
+
     entry = store.update_song_bucket(
         song_id,
         bucket_id=body.bucket_id,
@@ -465,7 +627,6 @@ def api_refresh_playlist(body: RefreshBody):
 
 @app.post("/api/playlist/load_my_liked")
 def api_load_my_liked(use_llm: bool = Query(default=False)):
-    """登录后自动查找当前账号的「我喜欢的音乐」(specialType=5) 并导入分析。"""
     status = provider.get_login_status()
     if not status.get("logged_in"):
         raise HTTPException(status_code=401, detail="请先登录网易云音乐")
@@ -544,13 +705,13 @@ def api_logout():
     return {"ok": True}
 
 
-# ---------- 固定五分歌单同步 ----------
+# ---------- 固定五分歌单同步（含 specialType == 5 红心源歌单保护） ----------
 
-def _collect_bucket_song_ids() -> tuple[dict[str, Any], dict[str, list[int]]]:
+def _collect_bucket_song_ids() -> Tuple[Dict[str, Any], Dict[str, List[int]]]:
     cfg, _, pl = _current_playlist()
     songs = (pl or {}).get("songs") or []
     cls_map = store.get_classifications()
-    grouped: dict[str, list[int]] = {b["id"]: [] for b in (cfg.get("buckets") or [])}
+    grouped: Dict[str, List[int]] = {b["id"]: [] for b in (cfg.get("buckets") or [])}
     for s in songs:
         bid = (cls_map.get(str(s["id"])) or {}).get("bucket_id")
         if bid in grouped:
@@ -572,7 +733,23 @@ def api_sync_preview(privacy: bool = Query(default=True)):
     for b in cfg.get("buckets") or []:
         target_ids = grouped.get(b["id"]) or []
         matched = by_name.get(b["name"])
-        if matched:
+        if matched and matched.get("specialType") == 5:
+            plan.append(
+                {
+                    "bucket_id": b["id"],
+                    "name": b["name"],
+                    "action": "blocked_liked",
+                    "blocked": True,
+                    "block_reason": "安全拦截：该名称与「我喜欢的音乐」红心源歌单重名，禁止写入，请先改名",
+                    "existing_playlist_id": matched["id"],
+                    "existing_count": matched.get("trackCount", 0),
+                    "target_total": len(target_ids),
+                    "will_add": 0,
+                    "will_skip": len(target_ids),
+                    "privacy": bool(matched.get("privacy", 0) == 10),
+                }
+            )
+        elif matched:
             existing_ids = set(provider.get_playlist_track_ids(matched["id"]))
             to_add = [tid for tid in target_ids if tid not in existing_ids]
             plan.append(
@@ -580,6 +757,7 @@ def api_sync_preview(privacy: bool = Query(default=True)):
                     "bucket_id": b["id"],
                     "name": b["name"],
                     "action": "update",
+                    "blocked": False,
                     "existing_playlist_id": matched["id"],
                     "existing_count": len(existing_ids),
                     "target_total": len(target_ids),
@@ -594,6 +772,7 @@ def api_sync_preview(privacy: bool = Query(default=True)):
                     "bucket_id": b["id"],
                     "name": b["name"],
                     "action": "create",
+                    "blocked": False,
                     "existing_playlist_id": None,
                     "existing_count": 0,
                     "target_total": len(target_ids),
@@ -606,7 +785,7 @@ def api_sync_preview(privacy: bool = Query(default=True)):
     return {"account": status, "plan": plan}
 
 
-def _run_sync_worker(privacy: bool, bucket_ids: list[str] | None) -> None:
+def _run_sync_worker(privacy: bool, bucket_ids: Optional[List[str]]) -> None:
     global _sync_state
     try:
         cfg, grouped = _collect_bucket_song_ids()
@@ -633,6 +812,21 @@ def _run_sync_worker(privacy: bool, bucket_ids: list[str] | None) -> None:
                 continue
 
             matched = by_name.get(b["name"])
+            if matched and matched.get("specialType") == 5:
+                _sync_state["results"].append(
+                    {
+                        "bucket_id": b["id"],
+                        "name": b["name"],
+                        "playlist_id": matched["id"],
+                        "action": "安全拦截",
+                        "added": 0,
+                        "skipped": len(target_ids),
+                        "errors": ["禁止向「我喜欢的音乐」源歌单（specialType=5）写入，请修改目标歌单名"],
+                    }
+                )
+                _sync_state["done_buckets"] += 1
+                continue
+
             if matched:
                 pid = matched["id"]
                 action = "复用已有歌单"
@@ -690,9 +884,9 @@ def api_sync_execute(body: SyncExecuteBody):
     return {"ok": True}
 
 
-# ---------- 自定义组合筛选同步（「· 随心听」单一隐私槽位 / 独立歌单） ----------
+# ---------- 自定义组合筛选同步（差量先加后删 + specialType==5 保护） ----------
 
-def _run_custom_sync_worker(body: CustomSyncBody, track_ids: list[int]) -> None:
+def _run_custom_sync_worker(body: CustomSyncBody, track_ids: List[int]) -> None:
     global _sync_state
     try:
         name = body.playlist_name.strip() or "· 随心听"
@@ -715,9 +909,9 @@ def _run_custom_sync_worker(body: CustomSyncBody, track_ids: list[int]) -> None:
                     {
                         "name": name,
                         "playlist_id": pid,
-                        "action": f"已原地刷新（清理旧曲 {res['removed']} 首）",
+                        "action": f"差量刷新（新增 {res['added']} 首，清理多余旧曲 {res['removed']} 首）",
                         "added": res["added"],
-                        "skipped": 0,
+                        "skipped": res.get("skipped", 0),
                         "errors": res["errors"],
                     }
                 ]
