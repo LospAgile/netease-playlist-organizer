@@ -798,11 +798,11 @@
     <div class="modal">
       <div class="modal-header">
         <h3>同步 5 大固定歌单到网易云</h3>
-        <button class="close-circle" onclick="closeModal('syncModal')">×</button>
+        <button class="close-circle" onclick="closeSyncModal()">×</button>
       </div>
       <div class="modal-body" id="syncModalBody">正在读取歌单并计算增量差异...</div>
       <div class="modal-footer">
-        <button onclick="closeModal('syncModal')">取消</button>
+        <button onclick="closeSyncModal()">关闭</button>
         <button class="btn-primary" id="confirmSyncBtn" onclick="executeSync()" disabled>开始增量同步</button>
       </div>
     </div>
@@ -941,6 +941,12 @@
         accArea.innerHTML = `<button class="btn-dark" onclick="openQrModal()">扫码登录网易云</button>`;
       }
 
+      renderBuckets();
+    }
+
+    function renderBuckets() {
+      const data = state.overview;
+      if (!data) return;
       document.getElementById('distBar').innerHTML = data.buckets.map(b => `
         <div class="dist-seg" style="width:${b.percent}%;background:${b.color};"
              title="${escapeHtml(b.name)}: ${b.count} 首 (${b.percent}%)"
@@ -954,7 +960,7 @@
               <span class="dot" style="background:${b.color};"></span>
               <span>${escapeHtml(b.name)}</span>
             </div>
-            <span class="copy-txt" onclick="event.stopPropagation(); copyBucketText('${b.id}', '${escapeHtml(b.name)}')">导出</span>
+            <span class="copy-txt" onclick="event.stopPropagation(); copyBucketText('${b.id}')">导出</span>
           </div>
           <div class="bucket-count">
             <span>${b.count}</span>
@@ -967,26 +973,26 @@
 
     function toggleBucket(bid) {
       state.filters.bucket = (state.filters.bucket === bid) ? 'all' : bid;
-      loadOverview();
+      renderBuckets();
       loadSongs(1);
     }
 
     function applyPreset(preset) {
       state.filters = { bucket: 'all', language: 'all', mood: 'all', genre: 'all', tag: 'all', ...preset };
-      loadOverview();
+      renderBuckets();
       loadSongs(1);
     }
 
     function resetAllFilters() {
       state.filters = { bucket: 'all', language: 'all', mood: 'all', genre: 'all', tag: 'all' };
       document.getElementById('searchInput').value = '';
-      loadOverview();
+      renderBuckets();
       loadSongs(1);
     }
 
     function clearDim(dim) {
       state.filters[dim] = 'all';
-      if (dim === 'bucket') loadOverview();
+      if (dim === 'bucket') renderBuckets();
       loadSongs(1);
     }
 
@@ -1225,14 +1231,23 @@
     }
 
     async function executeCustomSync() {
+      const playlistName = document.getElementById('customPlaylistName').value.trim() || '· 随心听';
+      const mode = document.getElementById('customSyncMode').value;
+      if (mode === 'replace' && playlistName !== '· 随心听') {
+        const confirmed = window.confirm(
+          `你选择了覆写刷新模式，目标歌单为「${playlistName}」（非默认的「· 随心听」）。\n若该歌单已存在，其中不在当前筛选结果里的旧歌将被移除。确认继续吗？`
+        );
+        if (!confirmed) return;
+      }
+
       const btn = document.getElementById('doCustomSyncBtn');
       btn.disabled = true;
       try {
         await api('/api/sync/custom', {
           method: 'POST',
           body: JSON.stringify({
-            playlist_name: document.getElementById('customPlaylistName').value.trim() || '· 随心听',
-            mode: document.getElementById('customSyncMode').value,
+            playlist_name: playlistName,
+            mode: mode,
             privacy: document.getElementById('customPrivacyCheck').checked,
             ...state.filters,
             q: document.getElementById('searchInput').value.trim(),
@@ -1250,17 +1265,29 @@
     }
 
     async function copyFilteredText() {
-      const q = document.getElementById('searchInput').value.trim();
-      const params = new URLSearchParams({ ...state.filters, q });
-      const res = await fetch('/api/export_filtered?' + params.toString());
-      await navigator.clipboard.writeText(await res.text());
-      showToast(`已复制当前筛选的 ${state.totalMatched} 首歌曲纯文本`);
+      try {
+        const q = document.getElementById('searchInput').value.trim();
+        const params = new URLSearchParams({ ...state.filters, q });
+        const res = await fetch('/api/export_filtered?' + params.toString());
+        const text = await res.text();
+        await navigator.clipboard.writeText(text);
+        showToast(`已复制当前筛选的 ${state.totalMatched} 首歌曲纯文本`);
+      } catch (e) {
+        showToast('复制失败: ' + e.message);
+      }
     }
 
-    async function copyBucketText(bucketId, name) {
-      const res = await fetch(`/api/export/${bucketId}`);
-      await navigator.clipboard.writeText(await res.text());
-      showToast(`已复制「${name}」纯文本歌单`);
+    async function copyBucketText(bucketId) {
+      try {
+        const bucket = (state.overview && state.overview.buckets || []).find(b => b.id === bucketId);
+        const name = bucket ? bucket.name : bucketId;
+        const res = await fetch(`/api/export/${encodeURIComponent(bucketId)}`);
+        const text = await res.text();
+        await navigator.clipboard.writeText(text);
+        showToast(`已复制「${name}」纯文本歌单`);
+      } catch (e) {
+        showToast('导出失败: ' + e.message);
+      }
     }
 
     /* ---------- 扫码登录（新版 type=3）与 Cookie 直连 ---------- */
@@ -1357,6 +1384,14 @@
       await refreshSyncPreview(state.overview.default_privacy !== false);
     }
 
+    function closeSyncModal() {
+      if (state.syncTimer) {
+        clearInterval(state.syncTimer);
+        state.syncTimer = null;
+      }
+      closeModal('syncModal');
+    }
+
     async function refreshSyncPreview(privacy) {
       const body = document.getElementById('syncModalBody');
       const btn = document.getElementById('confirmSyncBtn');
@@ -1364,26 +1399,43 @@
       body.innerHTML = `<p style="color:var(--muted);">正在比对你的网易云账号歌单，计算增量差异...</p>`;
       try {
         const data = await api(`/api/sync/preview?privacy=${privacy}`);
-        const rows = data.plan.map(p => `
-          <div class="plan-row">
-            <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1;">
-              <input type="checkbox" class="sync-bucket-cb" value="${p.bucket_id}" checked />
-              <div>
-                <div style="font-weight:600;font-size:14px;">${escapeHtml(p.name)}</div>
-                <div style="font-size:12px;color:var(--muted);">
-                  ${p.action === 'create'
-                    ? (privacy ? '将新建隐私歌单（仅自己可见）' : '将新建公开歌单')
-                    : `复用已有同名歌单（当前 ${p.existing_count} 首）`}
-                </div>
+        const rows = data.plan.map(p => {
+          if (p.blocked) {
+            return `
+              <div class="plan-row" style="border-color:#fca5a5;background:#fef2f2;">
+                <label style="display:flex;align-items:center;gap:10px;flex:1;opacity:0.85;">
+                  <input type="checkbox" class="sync-bucket-cb" value="${p.bucket_id}" disabled />
+                  <div>
+                    <div style="font-weight:600;font-size:14px;color:#b91c1c;">${escapeHtml(p.name)}</div>
+                    <div style="font-size:12px;color:#b91c1c;">${escapeHtml(p.block_reason || '安全拦截：不可写入红心源歌单')}</div>
+                  </div>
+                </label>
+                <div style="text-align:right;font-size:12px;color:#b91c1c;font-weight:600;">已拦截</div>
               </div>
-            </label>
-            <div style="text-align:right;font-size:12.5px;">
-              <div style="font-weight:600;color:#059669;">+ 新增 ${p.will_add} 首</div>
-              <div style="color:var(--muted);">跳过 ${p.will_skip} 首</div>
+            `;
+          }
+          return `
+            <div class="plan-row">
+              <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1;">
+                <input type="checkbox" class="sync-bucket-cb" value="${p.bucket_id}" checked />
+                <div>
+                  <div style="font-weight:600;font-size:14px;">${escapeHtml(p.name)}</div>
+                  <div style="font-size:12px;color:var(--muted);">
+                    ${p.action === 'create'
+                      ? (privacy ? '将新建隐私歌单（仅自己可见）' : '将新建公开歌单')
+                      : `复用已有同名歌单（当前 ${p.existing_count} 首）`}
+                  </div>
+                </div>
+              </label>
+              <div style="text-align:right;font-size:12.5px;">
+                <div style="font-weight:600;color:#059669;">+ 新增 ${p.will_add} 首</div>
+                <div style="color:var(--muted);">跳过 ${p.will_skip} 首</div>
+              </div>
             </div>
-          </div>
-        `).join('');
+          `;
+        }).join('');
 
+        const hasSyncable = data.plan.some(p => !p.blocked);
         body.innerHTML = `
           <div style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <span style="font-size:13px;color:var(--muted);">目标账号：<strong>${escapeHtml(data.account.nickname)}</strong></span>
@@ -1395,15 +1447,15 @@
           ${rows}
           <p style="font-size:12px;color:var(--muted);margin:8px 0 0;">原「我喜欢的音乐」绝不修改；分批限速写入，自动去重。</p>
         `;
-        btn.disabled = false;
+        btn.disabled = !hasSyncable;
       } catch (e) {
         body.innerHTML = `<p style="color:var(--primary);">预览失败：${escapeHtml(e.message)}</p>`;
       }
     }
 
     async function executeSync() {
-      const checked = [...document.querySelectorAll('.sync-bucket-cb:checked')].map(el => el.value);
-      if (!checked.length) { showToast('请至少勾选一个歌单'); return; }
+      const checked = [...document.querySelectorAll('.sync-bucket-cb:checked:not(:disabled)')].map(el => el.value);
+      if (!checked.length) { showToast('请至少勾选一个可同步的歌单'); return; }
       const privacyEl = document.getElementById('syncPrivacyToggle');
       const privacy = privacyEl ? privacyEl.checked : true;
       document.getElementById('confirmSyncBtn').disabled = true;
@@ -1420,31 +1472,42 @@
     }
 
     function pollSyncProgress() {
-      clearInterval(state.syncTimer);
+      if (state.syncTimer) {
+        clearInterval(state.syncTimer);
+        state.syncTimer = null;
+      }
       const body = document.getElementById('syncModalBody');
       const render = async () => {
-        const st = await api('/api/sync/status');
-        const total = st.total_buckets || 1;
-        const pct = Math.round((st.done_buckets / total) * 100);
-        const listHtml = (st.results || []).map(r => `
-          <div class="plan-row">
-            <div><strong>${escapeHtml(r.name)}</strong> <span class="mpill" style="margin-left:6px;">${escapeHtml(r.action)}</span></div>
-            <div style="font-size:12.5px;">新增 <strong>${r.added}</strong> 首 · 跳过 ${r.skipped} 首
-              ${(r.errors && r.errors.length) ? `<div style="color:var(--primary);">${escapeHtml(r.errors[0])}</div>` : ''}
+        try {
+          const st = await api('/api/sync/status');
+          const total = st.total_buckets || 1;
+          const pct = Math.round((st.done_buckets / total) * 100);
+          const listHtml = (st.results || []).map(r => `
+            <div class="plan-row">
+              <div><strong>${escapeHtml(r.name)}</strong> <span class="mpill" style="margin-left:6px;">${escapeHtml(r.action)}</span></div>
+              <div style="font-size:12.5px;">新增 <strong>${r.added}</strong> 首 · 跳过 ${r.skipped} 首
+                ${(r.errors && r.errors.length) ? `<div style="color:var(--primary);">${escapeHtml(r.errors[0])}</div>` : ''}
+              </div>
             </div>
-          </div>
-        `).join('');
-        body.innerHTML = `
-          <div style="font-size:14px;font-weight:600;">
-            ${st.running ? `正在同步：${escapeHtml(st.current_bucket || '')}（${st.done_buckets}/${total}）` : (st.error ? '同步失败：' + escapeHtml(st.error) : '全部同步完成！打开手机网易云即可直接听')}
-          </div>
-          <div class="progress-bar"><div class="progress-inner" style="width:${st.running ? Math.max(10, pct) : 100}%;"></div></div>
-          ${listHtml}
-        `;
-        if (!st.running) {
+          `).join('');
+          body.innerHTML = `
+            <div style="font-size:14px;font-weight:600;">
+              ${st.running ? `正在同步：${escapeHtml(st.current_bucket || '')}（${st.done_buckets}/${total}）` : (st.error ? '同步失败：' + escapeHtml(st.error) : '全部同步完成，打开手机网易云即可直接听')}
+            </div>
+            <div class="progress-bar"><div class="progress-inner" style="width:${st.running ? Math.max(10, pct) : 100}%;"></div></div>
+            ${listHtml}
+          `;
+          if (!st.running) {
+            clearInterval(state.syncTimer);
+            state.syncTimer = null;
+            document.getElementById('confirmSyncBtn').disabled = false;
+            if (!st.error) showToast('同步完成，可以打开手机网易云查看');
+          }
+        } catch (err) {
           clearInterval(state.syncTimer);
+          state.syncTimer = null;
           document.getElementById('confirmSyncBtn').disabled = false;
-          if (!st.error) showToast('同步完成！快打开手机网易云听听吧');
+          body.innerHTML = `<p style="color:var(--primary);">轮询同步状态失败：${escapeHtml(err.message)}</p>`;
         }
       };
       render();
