@@ -88,17 +88,20 @@ def enrich_lyrics_for_songs(songs: list[dict[str, Any]]) -> int:
         return 0
 
     def _fetch(tid: int):
-        try:
-            return str(tid), provider.fetch_song_lyric(tid)
-        except Exception:
-            return str(tid), ""
+        for attempt in range(2):
+            try:
+                return str(tid), provider.fetch_song_lyric(tid)
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.35)
+        return str(tid), ""
 
     fetched = 0
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=5) as ex:
         for fut in as_completed(ex.submit(_fetch, tid) for tid in need):
             sid, lrc = fut.result()
-            lyrics_cache[sid] = lrc
             if lrc:
+                lyrics_cache[sid] = lrc
                 fetched += 1
     store.save_lyrics_cache(lyrics_cache)
     return fetched
@@ -232,8 +235,12 @@ def _import_and_classify_playlist(pid: int, use_llm: bool = False) -> dict[str, 
     old_ids = {s["id"] for s in (old_pl or {}).get("songs") or []}
 
     new_pl = provider.fetch_playlist_tracks(pid)
-    store.save_playlist(new_pl)
     songs = new_pl.get("songs") or []
+    if not songs:
+        raise RuntimeError(
+            "未拉取到任何歌曲：该歌单可能设为私密，或当前开启了全局代理被网易云拦截。请关闭代理并先在右上角登录后再点「一键导入我的红心歌单」。"
+        )
+    store.save_playlist(new_pl)
     new_count = sum(1 for s in songs if s["id"] not in old_ids)
 
     lyrics_fetched = enrich_lyrics_for_songs(songs)
