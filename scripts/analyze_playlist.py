@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""命令行歌单拉取、歌词补齐、四维打标与画像分析工具（防冲空：拉取成功后再落盘 source_playlist_id）。"""
+"""命令行歌单拉取、多歌单合并去重、歌词补齐、四维打标与画像分析工具（支持单歌单或多歌单合并）。"""
 from __future__ import annotations
 
 import argparse
@@ -13,10 +13,7 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app.classifier.engine import PlaylistClassifier
-from app.providers.netease import NeteaseProvider
-from app.server import enrich_lyrics_for_songs, extract_playlist_id
-from app.store import LocalStore
+from app.server import _import_and_merge_playlists, _recommend_template, extract_playlist_id, store
 
 
 def _decade_label(publish_time: Optional[int]) -> str:
@@ -41,39 +38,20 @@ def _decade_label(publish_time: Optional[int]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="拉取网易云歌单、补齐关键歌词特征并输出四维智能画像分析报告"
+        description="拉取一个或多个网易云歌单、合并去重、补齐关键歌词并输出四维智能画像分析报告"
     )
-    parser.add_argument("playlist", help="网易云歌单分享链接（含 163cn.tv 短链）或纯数字歌单 ID")
-    parser.add_argument("--use-llm", action="store_true", help="使用 config/llm_config.json 中配置的兼容大模型精分")
+    parser.add_argument("playlists", nargs="+", help="一个或多个网易云歌单分享链接（含 163cn.tv 短链）或纯数字歌单 ID")
+    parser.add_argument("--use-llm", action="store_true", help="使用配置的兼容大模型精分")
     parser.add_argument("--json", action="store_true", dest="as_json", help="以 JSON 格式输出结构化摘要")
     args = parser.parse_args()
 
-    pid = extract_playlist_id(args.playlist)
-    store = LocalStore(ROOT)
-    provider = NeteaseProvider(store.session_file)
+    pids = [extract_playlist_id(raw) for raw in args.playlists]
+    res = _import_and_merge_playlists(pids, use_llm=args.use_llm)
+
+    ws = store.get_workspace() or {}
+    songs = ws.get("songs") or []
     cfg = store.get_buckets_config()
-
-    # 严格先拉取成功且曲目非空，再更新运行时 source_playlist_id（写入 data/buckets_config.json，不修改 config/buckets.json）
-    pl = provider.fetch_playlist_tracks(pid)
-    songs = pl.get("songs") or []
-    if not songs:
-        print("未能拉取到歌曲，请确认歌单为公开状态，或先在本地 Web 控制台登录网易云后再试。", file=sys.stderr)
-        sys.exit(1)
-
-    cfg["source_playlist_id"] = pid
-    store.save_buckets_config(cfg)
-    store.save_playlist(pl)
-
-    lyrics_fetched = enrich_lyrics_for_songs(songs)
-    clf = PlaylistClassifier(cfg, store.get_llm_config())
-    cls_map = clf.classify_all(
-        songs,
-        store.get_classifications(),
-        store.get_lyrics_cache(),
-        use_llm=args.use_llm,
-        only_unclassified=False,
-    )
-    store.save_classifications(cls_map)
+    cls_map = store.get_classifications()
 
     lang_c = Counter(cls_map[str(s["id"])]["language"] for s in songs)
     mood_c = Counter(cls_map[str(s["id"])]["mood"] for s in songs)
@@ -82,13 +60,21 @@ def main() -> None:
     artist_c = Counter((s.get("artists") or ["未知"])[0] for s in songs)
     decade_c = Counter(_decade_label(s.get("publishTime")) for s in songs)
     ost_cnt = sum(1 for s in songs if "影视OST" in (cls_map[str(s["id"])].get("tags") or []))
+    unavail_cnt = sum(1 for s in songs if s.get("playable") == "unavailable")
+    rec_tpl = _recommend_template(songs, cls_map)
 
     summary = {
-        "playlist_id": pid,
-        "playlist_name": pl.get("name"),
+        "mode": res["mode"],
+        "playlist_id": res["playlist_id"],
+        "playlist_name": res["playlist_name"],
+        "source_playlists": res["source_playlists"],
+        "raw_total_count": res["raw_total_count"],
+        "dedup_removed_count": res["dedup_removed_count"],
         "total_songs": len(songs),
-        "lyrics_newly_fetched": lyrics_fetched,
+        "unavailable_count": unavail_cnt,
+        "lyrics_newly_fetched": res["lyrics_fetched"],
         "ost_count": ost_cnt,
+        "recommended_template": rec_tpl,
         "top_artists": artist_c.most_common(15),
         "decades": dict(decade_c),
         "languages": lang_c.most_common(),
@@ -105,15 +91,23 @@ def main() -> None:
         return
 
     total = len(songs)
-    print(f"歌单名称: {pl.get('name')} (ID: {pid}) | 有效曲目: {total} 首 | 新补歌词: {lyrics_fetched} 首")
+    print(
+        f"工作区: {res['playlist_name']} | 合并前 {res['raw_total_count']} 首 → 去重后 {total} 首"
+        f"（剔除重复 {res['dedup_removed_count']} 首，变灰不可播 {unavail_cnt} 首，新补歌词 {res['lyrics_fetched']} 首）"
+    )
     print(f"影视/剧集 OST 曲目: {ost_cnt} 首 ({ost_cnt / total * 100:.1f}%)")
+    if rec_tpl.get("reason"):
+        print(f"智能模板建议 [{rec_tpl['template_id']}]: {rec_tpl['reason']}")
     print("\n【语种分布】")
     for k, v in lang_c.most_common():
         print(f"  - {k}: {v} 首 ({v / total * 100:.1f}%)")
     print("\n【情绪氛围分布】")
     for k, v in mood_c.most_common():
         print(f"  - {k}: {v} 首 ({v / total * 100:.1f}%)")
-    print("\n【方案 B 五大固定歌单分布】")
+    print("\n【精细曲风分布】")
+    for k, v in genre_c.most_common():
+        print(f"  - {k}: {v} 首 ({v / total * 100:.1f}%)")
+    print(f"\n【当前分类方案：{cfg.get('scheme_name', '默认方案')}】")
     for b in cfg.get("buckets") or []:
         c = bucket_c[b["id"]]
         print(f"  - {b['name']}: {c} 首 ({c / total * 100:.1f}%)")
