@@ -64,6 +64,30 @@ def weapi_encrypt(payload: Dict[str, Any]) -> Dict[str, str]:
     return {"params": params, "encSecKey": enc_sec_key}
 
 
+def classify_track_playable(
+    song: Dict[str, Any], priv: Optional[Dict[str, Any]] = None
+) -> str:
+    """按网易云权限特征统一判定可播状态：unavailable（变灰无版权）/ vip / ok。"""
+    p = priv or {}
+    # 网易云匿名请求下正常可播 VIP 曲也可能返回 st=-100（但 subp=1）；
+    # 真正下架/无版权变灰特征：st == -200，或 noCopyrightRcmd 非空，或 st < 0 且 subp/pl/cp 全为 0
+    st_val = p.get("st", 0)
+    subp_val = p.get("subp", 1)
+    pl_val = p.get("pl", 0)
+    cp_val = p.get("cp", 0)
+    fee_val = song.get("fee", 0)
+    is_unavailable = (
+        (st_val == -200)
+        or bool(song.get("noCopyrightRcmd"))
+        or (st_val < 0 and subp_val == 0 and pl_val == 0 and cp_val == 0)
+    )
+    if is_unavailable:
+        return "unavailable"
+    if fee_val in (1, 4):
+        return "vip"
+    return "ok"
+
+
 class NeteaseProvider(MusicProvider):
     """网易云音乐适配器实现。"""
 
@@ -307,24 +331,8 @@ class NeteaseProvider(MusicProvider):
             for s in batch_json.get("songs") or []:
                 sid = s.get("id")
                 priv = priv_by_id.get(sid) or {}
-                # 网易云匿名请求下正常可播 VIP 曲也可能返回 st=-100（但 subp=1）；
-                # 真正下架/无版权变灰特征：st == -200，或 noCopyrightRcmd 非空，或 st < 0 且 subp/pl/cp 全为 0
-                st_val = priv.get("st", 0)
-                subp_val = priv.get("subp", 1)
-                pl_val = priv.get("pl", 0)
-                cp_val = priv.get("cp", 0)
                 fee_val = s.get("fee", 0)
-                is_unavailable = (
-                    (st_val == -200)
-                    or bool(s.get("noCopyrightRcmd"))
-                    or (st_val < 0 and subp_val == 0 and pl_val == 0 and cp_val == 0)
-                )
-                if is_unavailable:
-                    playable = "unavailable"
-                elif fee_val in (1, 4):
-                    playable = "vip"
-                else:
-                    playable = "ok"
+                playable = classify_track_playable(s, priv)
                 songs.append(
                     {
                         "id": sid,
@@ -361,6 +369,42 @@ class NeteaseProvider(MusicProvider):
             "songs": songs,
         }
 
+    def fetch_song_playable_map(self, track_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+        """批量回填已有本地缓存歌单的版权/VIP 状态（每批 300 首）。"""
+        result: Dict[int, Dict[str, Any]] = {}
+        batch_size = 300
+        for i in range(0, len(track_ids), batch_size):
+            batch = track_ids[i : i + batch_size]
+            r = self.http.post(
+                "https://music.163.com/api/v3/song/detail",
+                data={"c": json.dumps([{"id": tid} for tid in batch])},
+                timeout=20,
+            )
+            r.raise_for_status()
+            batch_json = r.json()
+            if batch_json.get("code") != 200:
+                msg = batch_json.get("message") or batch_json.get("msg") or "批量歌曲详情接口异常"
+                raise RuntimeError(
+                    f"扫描版权状态第 {i // batch_size + 1} 批失败（code={batch_json.get('code')}）：{msg}"
+                )
+            priv_by_id = {
+                p.get("id"): p
+                for p in (batch_json.get("privileges") or [])
+                if p.get("id") is not None
+            }
+            for s in batch_json.get("songs") or []:
+                sid = s.get("id")
+                if sid is None:
+                    continue
+                priv = priv_by_id.get(sid) or {}
+                result[int(sid)] = {
+                    "fee": s.get("fee", 0),
+                    "playable": classify_track_playable(s, priv),
+                }
+            if i + batch_size < len(track_ids):
+                time.sleep(0.25)
+        return result
+
     def fetch_song_lyric(
         self, song_id: int, session: Optional[requests.Session] = None
     ) -> str:
@@ -379,8 +423,8 @@ class NeteaseProvider(MusicProvider):
 
     # ---------- 歌单管理与安全同步（分页查询 + 差量先加后删） ----------
 
-    def list_user_playlists(self) -> List[Dict[str, Any]]:
-        """分页拉取当前登录用户创建的全部歌单列表，突破 200 个歌单上限。"""
+    def list_user_playlists(self, include_subscribed: bool = False) -> List[Dict[str, Any]]:
+        """分页拉取当前登录用户的歌单列表（默认仅自建歌单，可选包含收藏歌单），突破 200 个上限。"""
         status = self.get_login_status()
         if not status.get("logged_in"):
             raise PermissionError("尚未登录网易云音乐，请先登录。")
@@ -411,7 +455,8 @@ class NeteaseProvider(MusicProvider):
                 seen_ids.add(pid)
                 new_in_page += 1
                 creator = pl.get("creator") or {}
-                if creator.get("userId") == uid:
+                is_owner = creator.get("userId") == uid
+                if is_owner or include_subscribed:
                     result.append(
                         {
                             "id": pid,
@@ -419,6 +464,8 @@ class NeteaseProvider(MusicProvider):
                             "trackCount": pl.get("trackCount", 0),
                             "privacy": pl.get("privacy", 0),
                             "specialType": pl.get("specialType", 0),
+                            "is_owner": is_owner,
+                            "creator_name": creator.get("nickname") or "",
                         }
                     )
 

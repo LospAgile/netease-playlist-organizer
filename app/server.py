@@ -2,18 +2,20 @@
 """歌单自动整理工具本地 FastAPI 后端服务 v2.0（全账号多歌单合并去重、动态分类模板、浏览器插件桥接、PyInstaller 兼容）。"""
 from __future__ import annotations
 
+import random
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.classifier import knowledge as kb
@@ -30,13 +32,14 @@ store = LocalStore(RUNTIME_DIR, BUNDLE_DIR)
 provider = NeteaseProvider(store.session_file)
 
 app = FastAPI(title="歌单自动整理器 · Netease Playlist Organizer", version="2.0.0")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 # 仅允许本机页面与浏览器扩展向本地回环端口发起跨域请求（供 Chrome/Edge 插件一键传递登录态）
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"^(https?://(127\.0\.0\.1|localhost)(:\d+)?|chrome-extension://.*|moz-extension://.*|extension://.*)$",
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -62,6 +65,12 @@ TAG_ORDER = [
 ]
 
 ALLOWED_NETEASE_DOMAINS = ("163.com", "163cn.tv")
+
+_DUP_CLEAN_RE = re.compile(
+    r"[\(（\[【][^\)）\]】]*(?:live|现场|演唱会|翻自|cover|remix|dj|acoustic|demo|伴奏|纯音乐|版|ver\.?|feat\.?|ft\.?|remaster|原声|主题曲|插曲|片尾曲)[^\)）\]】]*[\)）\]】]",
+    re.I,
+)
+_DUP_PUNCT_RE = re.compile(r"[\s\-_·.,，。!?！？'\"`~()（）\[\]【】:：/]+")
 
 
 def _is_allowed_netease_host(hostname: Optional[str]) -> bool:
@@ -178,6 +187,52 @@ def _song_year(publish_time: Optional[int]) -> str:
         return "-"
 
 
+def _song_year_int(publish_time: Optional[int]) -> Optional[int]:
+    if not publish_time or publish_time <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(publish_time / 1000).year
+    except Exception:
+        return None
+
+
+def _decade_label(year: Optional[int]) -> str:
+    if not year:
+        return "未知"
+    if year < 1980:
+        return "1970s及以前"
+    if year < 1990:
+        return "1980s"
+    if year < 2000:
+        return "1990s"
+    if year < 2010:
+        return "2000s"
+    if year < 2020:
+        return "2010s"
+    return "2020s"
+
+
+def _resolve_song_playable(song: Dict[str, Any]) -> str:
+    """统一解析曲目可播状态（兼容 v2.0 playable 字段与旧版缓存）。"""
+    p = song.get("playable")
+    if p in ("ok", "vip", "unavailable"):
+        return p
+    avail = song.get("availability")
+    if avail == "grey":
+        return "unavailable"
+    if avail == "vip_preview":
+        return "vip"
+    if song.get("fee") in (1, 4):
+        return "vip"
+    return "ok"
+
+
+def _split_csv(val: Optional[str]) -> List[str]:
+    if not val:
+        return []
+    return [p.strip() for p in str(val).split(",") if p.strip() and p.strip().lower() != "all"]
+
+
 def _needs_lyric_enrichment(song: Dict[str, Any]) -> bool:
     arts = song.get("artists") or []
     name = (song.get("name") or "").strip()
@@ -269,7 +324,7 @@ def _build_enriched_songs() -> List[Dict[str, Any]]:
         tags = list(entry.get("tags") or [])
         if is_dusty and "沉底老歌" not in tags:
             tags.append("沉底老歌")
-        playable = s.get("playable") or ("vip" if s.get("fee") == 1 else "ok")
+        playable = _resolve_song_playable(s)
         if playable == "unavailable" and "变灰不可播" not in tags:
             tags.append("变灰不可播")
         if playable == "vip" and "VIP曲目" not in tags:
@@ -278,23 +333,45 @@ def _build_enriched_songs() -> List[Dict[str, Any]]:
         if len(from_pls) > 1 and "多歌单重复曲" not in tags:
             tags.append("多歌单重复曲")
 
-        artists_str = " / ".join(s.get("artists") or [])
+        arts_list = s.get("artists") or []
+        artists_str = " / ".join(arts_list)
+        primary_artist = arts_list[0] if arts_list else "未知歌手"
         album_str = s.get("album") or ""
+        year_int = _song_year_int(s.get("publishTime"))
+        dt_ms = s.get("dt") or 0
+        duration_sec = int(round(dt_ms / 1000)) if dt_ms else 0
+
         raw_mood = entry.get("mood") or "温暖抒情"
         norm_mood = kb.MOOD_ALIASES.get(raw_mood, raw_mood)
         raw_genre = entry.get("genre") or "流行"
         norm_genre = kb.GENRE_ALIASES.get(raw_genre, raw_genre)
+
+        conf = entry.get("confidence")
+        if not conf:
+            src = entry.get("source") or ""
+            if entry.get("locked") or src.startswith("llm:") or src == "agent":
+                conf = "high"
+            elif norm_genre == "流行" and norm_mood == "温暖抒情" and src != "rule+lyric":
+                conf = "low"
+            else:
+                conf = "medium"
+
         out.append(
             {
                 "id": int(s["id"]),
                 "order": idx + 1,
                 "is_dusty": is_dusty,
                 "playable": playable,
+                "has_playable_field": "playable" in s,
                 "from_playlists": from_pls,
                 "name": s.get("name") or "",
                 "artists": artists_str,
+                "artist_list": arts_list,
+                "primary_artist": primary_artist,
                 "album": album_str,
-                "year": _song_year(s.get("publishTime")),
+                "year": str(year_int) if year_int else "-",
+                "year_int": year_int,
+                "duration_sec": duration_sec,
                 "pop": s.get("pop") or 0,
                 "alia": (s.get("alia") or [])[:1],
                 "bucket_id": entry.get("bucket_id") or "unclassified",
@@ -302,12 +379,135 @@ def _build_enriched_songs() -> List[Dict[str, Any]]:
                 "mood": norm_mood,
                 "genre": norm_genre,
                 "tags": tags,
+                "confidence": conf,
                 "source": entry.get("source") or "",
                 "locked": bool(entry.get("locked")),
                 "reason": entry.get("reason") or "",
             }
         )
     return out
+
+
+def build_enriched_songs() -> List[Dict[str, Any]]:
+    """对外公开别名，供 CLI 脚本复用。"""
+    return _build_enriched_songs()
+
+
+def normalize_filter_spec(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """统一兼容单选参数与多选/排除/年代/版权/歌手等高级筛选条件。"""
+    def _as_list(plural_key: str, singular_key: Optional[str] = None) -> List[str]:
+        val = raw.get(plural_key)
+        if isinstance(val, list):
+            res = [str(x).strip() for x in val if str(x).strip() and str(x).strip().lower() != "all"]
+        elif isinstance(val, str):
+            res = _split_csv(val)
+        else:
+            res = []
+        if not res and singular_key:
+            sv = raw.get(singular_key)
+            if isinstance(sv, str) and sv.strip() and sv.strip().lower() != "all":
+                res = _split_csv(sv)
+        return res
+
+    def _as_int(key: str) -> Optional[int]:
+        v = raw.get(key)
+        if v is None or v == "":
+            return None
+        try:
+            return int(v)
+        except Exception:
+            return None
+
+    return {
+        "buckets": _as_list("buckets", "bucket"),
+        "languages": _as_list("languages", "language"),
+        "exclude_languages": _as_list("exclude_languages"),
+        "moods": _as_list("moods", "mood"),
+        "exclude_moods": _as_list("exclude_moods"),
+        "genres": _as_list("genres", "genre"),
+        "exclude_genres": _as_list("exclude_genres"),
+        "tags": _as_list("tags", "tag"),
+        "exclude_tags": _as_list("exclude_tags"),
+        "year_min": _as_int("year_min"),
+        "year_max": _as_int("year_max"),
+        "playable": str(raw.get("playable") or raw.get("availability") or "all").strip(),
+        "confidence": str(raw.get("confidence") or "all").strip(),
+        "artist": str(raw.get("artist") or "").strip(),
+        "source_playlist": str(raw.get("source_playlist") or "").strip(),
+        "q_low": str(raw.get("q") or "").strip().lower(),
+    }
+
+
+def matches_filters(
+    item: Dict[str, Any],
+    spec: Dict[str, Any],
+    *,
+    ignore_dim: Optional[str] = None,
+) -> bool:
+    if ignore_dim != "bucket" and spec["buckets"] and item["bucket_id"] not in spec["buckets"]:
+        return False
+    if ignore_dim != "language":
+        if spec["languages"] and item["language"] not in spec["languages"]:
+            return False
+        if spec["exclude_languages"] and item["language"] in spec["exclude_languages"]:
+            return False
+    if ignore_dim != "mood":
+        if spec["moods"] and item["mood"] not in spec["moods"]:
+            return False
+        if spec["exclude_moods"] and item["mood"] in spec["exclude_moods"]:
+            return False
+    if ignore_dim != "genre":
+        if spec["genres"] and item["genre"] not in spec["genres"]:
+            return False
+        if spec["exclude_genres"] and item["genre"] in spec["exclude_genres"]:
+            return False
+    if ignore_dim != "tag":
+        if spec["tags"] and not any(t in item["tags"] for t in spec["tags"]):
+            return False
+        if spec["exclude_tags"] and any(t in item["tags"] for t in spec["exclude_tags"]):
+            return False
+    if spec["year_min"] is not None:
+        if item["year_int"] is None or item["year_int"] < spec["year_min"]:
+            return False
+    if spec["year_max"] is not None:
+        if item["year_int"] is None or item["year_int"] > spec["year_max"]:
+            return False
+    play = spec["playable"]
+    if play and play != "all":
+        if play in ("playable", "ok_or_vip"):
+            if item["playable"] == "unavailable":
+                return False
+        elif play == "grey":
+            if item["playable"] != "unavailable":
+                return False
+        elif play == "vip_preview":
+            if item["playable"] != "vip":
+                return False
+        elif item["playable"] != play:
+            return False
+    conf = spec["confidence"]
+    if conf and conf != "all":
+        if conf == "locked":
+            if not item["locked"]:
+                return False
+        elif conf == "unlocked":
+            if item["locked"]:
+                return False
+        elif item["confidence"] != conf:
+            return False
+    if spec["artist"]:
+        target_art = spec["artist"].lower()
+        if not any(a.lower() == target_art for a in item.get("artist_list") or []):
+            if target_art not in item["artists"].lower():
+                return False
+    if spec["source_playlist"]:
+        if spec["source_playlist"] not in (item.get("from_playlists") or []):
+            return False
+    if spec["q_low"]:
+        hay = f"{item['name']} {item['artists']} {item['album']} {' '.join(item.get('from_playlists') or [])}".lower()
+        if spec["q_low"] not in hay:
+            return False
+    return True
 
 
 def _matches(
@@ -321,21 +521,62 @@ def _matches(
     q_low: str = "",
     ignore_dim: Optional[str] = None,
 ) -> bool:
-    if ignore_dim != "bucket" and bucket != "all" and item["bucket_id"] != bucket:
-        return False
-    if ignore_dim != "language" and language != "all" and item["language"] != language:
-        return False
-    if ignore_dim != "mood" and mood != "all" and item["mood"] != mood:
-        return False
-    if ignore_dim != "genre" and genre != "all" and item["genre"] != genre:
-        return False
-    if ignore_dim != "tag" and tag != "all" and tag not in item["tags"]:
-        return False
-    if q_low:
-        hay = f"{item['name']} {item['artists']} {item['album']} {' '.join(item.get('from_playlists') or [])}".lower()
-        if q_low not in hay:
-            return False
-    return True
+    spec = normalize_filter_spec(
+        {
+            "bucket": bucket,
+            "language": language,
+            "mood": mood,
+            "genre": genre,
+            "tag": tag,
+            "q": q_low,
+        }
+    )
+    return matches_filters(item, spec, ignore_dim=ignore_dim)
+
+
+def smart_shuffle_items(items: List[Dict[str, Any]], seed: Optional[int] = None) -> List[Dict[str, Any]]:
+    """真随机洗牌 + 贪心歌手打散（尽量避免同一歌手连续出现）。"""
+    if len(items) <= 2:
+        return list(items)
+    rng = random.Random(seed)
+    pool = list(items)
+    rng.shuffle(pool)
+
+    by_artist: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for it in pool:
+        key = (it.get("primary_artist") or it.get("artists") or str(it["id"])).lower()
+        by_artist[key].append(it)
+
+    result: List[Dict[str, Any]] = []
+    last_artist: Optional[str] = None
+    while by_artist:
+        keys = [k for k in by_artist.keys() if k != last_artist]
+        if not keys:
+            keys = list(by_artist.keys())
+        weights = [len(by_artist[k]) for k in keys]
+        chosen = rng.choices(keys, weights=weights, k=1)[0]
+        result.append(by_artist[chosen].pop())
+        last_artist = chosen
+        if not by_artist[chosen]:
+            del by_artist[chosen]
+    return result
+
+
+def sort_song_items(items: List[Dict[str, Any]], sort: str = "recent") -> List[Dict[str, Any]]:
+    out = list(items)
+    if sort == "dust":
+        out.sort(key=lambda x: x["order"], reverse=True)
+    elif sort == "pop":
+        out.sort(key=lambda x: x["pop"], reverse=True)
+    elif sort == "year_asc":
+        out.sort(key=lambda x: x["year_int"] if x["year_int"] is not None else 9999)
+    elif sort == "year_desc":
+        out.sort(key=lambda x: x["year_int"] if x["year_int"] is not None else 0, reverse=True)
+    elif sort == "shuffle":
+        out = smart_shuffle_items(out)
+    else:
+        out.sort(key=lambda x: x["order"])
+    return out
 
 
 def _sort_facet_items(counter: Counter, order_list: List[str]) -> List[Dict[str, Any]]:
@@ -344,30 +585,21 @@ def _sort_facet_items(counter: Counter, order_list: List[str]) -> List[Dict[str,
     return [{"value": k, "count": counter[k]} for k in keys if counter[k] > 0]
 
 
-def _compute_facets(
-    all_items: List[Dict[str, Any]],
-    *,
-    bucket: str,
-    language: str,
-    mood: str,
-    genre: str,
-    tag: str,
-    q_low: str,
-) -> Dict[str, Any]:
+def _compute_facets_from_spec(all_items: List[Dict[str, Any]], spec: Dict[str, Any]) -> Dict[str, Any]:
     lang_c, mood_c, genre_c, tag_c = Counter(), Counter(), Counter(), Counter()
     lang_total = mood_total = genre_total = tag_total = 0
 
     for it in all_items:
-        if _matches(it, bucket=bucket, language=language, mood=mood, genre=genre, tag=tag, q_low=q_low, ignore_dim="language"):
+        if matches_filters(it, spec, ignore_dim="language"):
             lang_c[it["language"]] += 1
             lang_total += 1
-        if _matches(it, bucket=bucket, language=language, mood=mood, genre=genre, tag=tag, q_low=q_low, ignore_dim="mood"):
+        if matches_filters(it, spec, ignore_dim="mood"):
             mood_c[it["mood"]] += 1
             mood_total += 1
-        if _matches(it, bucket=bucket, language=language, mood=mood, genre=genre, tag=tag, q_low=q_low, ignore_dim="genre"):
+        if matches_filters(it, spec, ignore_dim="genre"):
             genre_c[it["genre"]] += 1
             genre_total += 1
-        if _matches(it, bucket=bucket, language=language, mood=mood, genre=genre, tag=tag, q_low=q_low, ignore_dim="tag"):
+        if matches_filters(it, spec, ignore_dim="tag"):
             tag_total += 1
             for t in it["tags"]:
                 tag_c[t] += 1
@@ -380,8 +612,31 @@ def _compute_facets(
     }
 
 
+def _compute_facets(
+    all_items: List[Dict[str, Any]],
+    *,
+    bucket: str,
+    language: str,
+    mood: str,
+    genre: str,
+    tag: str,
+    q_low: str,
+) -> Dict[str, Any]:
+    spec = normalize_filter_spec(
+        {
+            "bucket": bucket,
+            "language": language,
+            "mood": mood,
+            "genre": genre,
+            "tag": tag,
+            "q": q_low,
+        }
+    )
+    return _compute_facets_from_spec(all_items, spec)
+
+
 def _import_and_merge_playlists(
-    pids: List[int], use_llm: bool = False
+    pids: List[int], use_llm: bool = False, custom_name: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     拉取 1 个或多个歌单、按歌曲 ID 严格合并去重、生成体检报告并分类。
@@ -454,9 +709,12 @@ def _import_and_merge_playlists(
     ][:12]
 
     ws_name = (
-        source_meta[0]["name"]
-        if len(source_meta) == 1
-        else f"合并歌单（{len(source_meta)} 个歌单去重）"
+        (custom_name or "").strip()
+        or (
+            source_meta[0]["name"]
+            if len(source_meta) == 1
+            else f"合并歌单（{len(source_meta)} 个歌单去重）"
+        )
     )
     workspace = {
         "mode": "single" if len(source_meta) == 1 else "merged",
@@ -505,6 +763,386 @@ def _import_and_classify_playlist(pid: int, use_llm: bool = False) -> Dict[str, 
     return _import_and_merge_playlists([pid], use_llm=use_llm)
 
 
+def _normalize_title_for_dup(name: str) -> str:
+    cleaned = _DUP_CLEAN_RE.sub("", name or "")
+    cleaned = _DUP_PUNCT_RE.sub("", cleaned).strip().lower()
+    return cleaned
+
+
+def _tool_generated_playlist_names() -> Set[str]:
+    """收集由本工具管理的输出歌单名，一键整理全部歌单时自动排除防套娃。"""
+    cfg = store.get_buckets_config()
+    names: Set[str] = {
+        "随心听", "每日考古", "灰歌待复活",
+        "· 随心听", "· 每日考古", "· 灰歌待复活",
+    }
+    for b in cfg.get("buckets") or []:
+        if b.get("name"):
+            names.add(str(b["name"]).strip())
+    for tpl in store.get_templates():
+        for b in tpl.get("buckets") or []:
+            if b.get("name"):
+                names.add(str(b["name"]).strip())
+    for sp in store.get_smart_playlists():
+        if sp.get("name"):
+            names.add(str(sp["name"]).strip())
+    return names
+
+
+def compute_health_report(all_items: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """生成歌单体检报告：无版权变灰、VIP 曲目、同曲多版本重复与多歌单合并去重记录。"""
+    ws = store.get_workspace() or {}
+    items = all_items if all_items is not None else _build_enriched_songs()
+    grey_songs = [it for it in items if it["playable"] == "unavailable"]
+    vip_songs = [it for it in items if it["playable"] == "vip"]
+    has_playable_data = any(it.get("has_playable_field") for it in items)
+
+    dup_buckets: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    for it in items:
+        norm_title = _normalize_title_for_dup(it["name"])
+        norm_art = _DUP_PUNCT_RE.sub("", (it["primary_artist"] or "")).lower()
+        if norm_title and norm_art:
+            dup_buckets[(norm_title, norm_art)].append(it)
+
+    duplicate_groups = []
+    dup_extra_count = 0
+    for (norm_title, _), group in dup_buckets.items():
+        if len(group) >= 2:
+            dup_extra_count += len(group) - 1
+            duplicate_groups.append(
+                {
+                    "key": norm_title,
+                    "title": group[0]["name"],
+                    "artist": group[0]["primary_artist"],
+                    "count": len(group),
+                    "songs": [
+                        {
+                            "id": s["id"],
+                            "order": s["order"],
+                            "name": s["name"],
+                            "artists": s["artists"],
+                            "album": s["album"],
+                            "year": s["year"],
+                            "playable": s["playable"],
+                            "bucket_id": s["bucket_id"],
+                        }
+                        for s in group
+                    ],
+                }
+            )
+    duplicate_groups.sort(key=lambda g: g["count"], reverse=True)
+
+    return {
+        "total_songs": len(items),
+        "has_playable_data": has_playable_data,
+        "grey_count": len(grey_songs),
+        "vip_count": len(vip_songs),
+        "dup_group_count": len(duplicate_groups),
+        "dup_extra_count": dup_extra_count,
+        "dedup_removed_count": ws.get("dedup_removed_count", 0),
+        "duplicate_examples": ws.get("duplicate_examples") or [],
+        "grey_songs": grey_songs,
+        "vip_songs": vip_songs[:300],
+        "duplicate_groups": duplicate_groups[:150],
+    }
+
+
+def compute_analytics_report(all_items: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """生成听歌画像大盘数据：年代分布、语种×情绪热力矩阵、5 阶段口味时间线、本命歌手 Top 20 与曲风分布。"""
+    cfg = store.get_buckets_config()
+    items = all_items if all_items is not None else _build_enriched_songs()
+    total = len(items)
+    if total == 0:
+        return {"has_data": False}
+
+    years = [it["year_int"] for it in items if it["year_int"]]
+    min_year = min(years) if years else None
+    max_year = max(years) if years else None
+
+    decade_order = ["1970s及以前", "1980s", "1990s", "2000s", "2010s", "2020s"]
+    decade_c = Counter(_decade_label(it["year_int"]) for it in items)
+    decades = [
+        {"label": d, "count": decade_c[d], "percent": round(decade_c[d] / total * 100, 1)}
+        for d in decade_order
+    ]
+    peak_decade = max(decades, key=lambda x: x["count"])["label"] if decades else "-"
+
+    lang_c = Counter(it["language"] for it in items)
+    genre_c = Counter(it["genre"] for it in items)
+    bucket_c = Counter(it["bucket_id"] for it in items)
+
+    top_langs = [k for k, _ in lang_c.most_common(6)]
+    matrix_cells: Dict[str, Dict[str, int]] = {lang: {m: 0 for m in MOOD_ORDER} for lang in top_langs}
+    max_cell = 0
+    for it in items:
+        lang = it["language"]
+        mood = it["mood"]
+        if lang in matrix_cells and mood in matrix_cells[lang]:
+            matrix_cells[lang][mood] += 1
+            if matrix_cells[lang][mood] > max_cell:
+                max_cell = matrix_cells[lang][mood]
+
+    lang_mood_matrix = {
+        "languages": top_langs,
+        "moods": MOOD_ORDER,
+        "max_count": max_cell,
+        "rows": [
+            {
+                "language": lang,
+                "total": lang_c[lang],
+                "cells": [{"mood": m, "count": matrix_cells[lang][m]} for m in MOOD_ORDER],
+            }
+            for lang in top_langs
+        ],
+    }
+
+    artist_songs: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for it in items:
+        artist_songs[it["primary_artist"]].append(it)
+    top_artists_raw = sorted(artist_songs.items(), key=lambda kv: len(kv[1]), reverse=True)[:20]
+    top10_sum = sum(len(v) for _, v in top_artists_raw[:10])
+    top_artists = []
+    for art, grp in top_artists_raw:
+        main_lang = Counter(x["language"] for x in grp).most_common(1)[0][0]
+        main_mood = Counter(x["mood"] for x in grp).most_common(1)[0][0]
+        top_artists.append(
+            {
+                "name": art,
+                "count": len(grp),
+                "percent": round(len(grp) / total * 100, 1),
+                "main_language": main_lang,
+                "main_mood": main_mood,
+            }
+        )
+
+    chrono = sorted(items, key=lambda x: x["order"], reverse=True)
+    stage_names = ["早期初心", "探索阶段", "过渡时期", "近期高频", "最新心动"]
+    n_stages = 5 if total >= 15 else 1
+    chunk = max(1, total // n_stages)
+    taste_timeline = []
+    for i in range(n_stages):
+        start = i * chunk
+        end = total if i == n_stages - 1 else (i + 1) * chunk
+        seg = chrono[start:end]
+        if not seg:
+            continue
+        seg_len = len(seg)
+        top_lang = Counter(x["language"] for x in seg).most_common(1)[0][0]
+        top_mood = Counter(x["mood"] for x in seg).most_common(1)[0][0]
+        top_art = Counter(x["primary_artist"] for x in seg).most_common(1)[0][0]
+        seg_langs = Counter(x["language"] for x in seg)
+        taste_timeline.append(
+            {
+                "stage": stage_names[i] if n_stages == 5 else "全部收藏",
+                "range_label": f"#{seg[-1]['order']}–#{seg[0]['order']}",
+                "count": seg_len,
+                "top_language": top_lang,
+                "top_mood": top_mood,
+                "signature_artist": top_art,
+                "language_mix": [
+                    {"label": k, "count": v, "percent": round(v / seg_len * 100, 1)}
+                    for k, v in seg_langs.most_common(4)
+                ],
+            }
+        )
+
+    ost_cnt = sum(1 for it in items if "影视OST" in it["tags"])
+    grey_cnt = sum(1 for it in items if it["playable"] == "unavailable")
+    vip_cnt = sum(1 for it in items if it["playable"] == "vip")
+    dusty_cnt = sum(1 for it in items if it["is_dusty"])
+    locked_cnt = sum(1 for it in items if it["locked"])
+
+    return {
+        "has_data": True,
+        "kpis": {
+            "total_songs": total,
+            "min_year": min_year,
+            "max_year": max_year,
+            "year_span": (max_year - min_year) if (min_year and max_year) else 0,
+            "peak_decade": peak_decade,
+            "unique_artists": len(artist_songs),
+            "top10_artist_share": round(top10_sum / total * 100, 1),
+            "ost_count": ost_cnt,
+            "ost_percent": round(ost_cnt / total * 100, 1),
+            "grey_count": grey_cnt,
+            "vip_count": vip_cnt,
+            "dusty_count": dusty_cnt,
+            "locked_count": locked_cnt,
+        },
+        "decades": decades,
+        "lang_mood_matrix": lang_mood_matrix,
+        "top_artists": top_artists,
+        "taste_timeline": taste_timeline,
+        "genres": [
+            {"label": k, "count": v, "percent": round(v / total * 100, 1)}
+            for k, v in genre_c.most_common()
+        ],
+        "languages": [
+            {"label": k, "count": v, "percent": round(v / total * 100, 1)}
+            for k, v in lang_c.most_common()
+        ],
+        "buckets": [
+            {
+                "id": b["id"],
+                "name": b["name"],
+                "short_name": b.get("short_name") or b["name"],
+                "count": bucket_c[b["id"]],
+                "percent": round(bucket_c[b["id"]] / total * 100, 1),
+            }
+            for b in (cfg.get("buckets") or [])
+        ],
+    }
+
+
+def export_songs_for_agent(
+    *,
+    scope: str = "low_confidence",
+    limit: int = 80,
+    with_lyrics: bool = True,
+) -> Dict[str, Any]:
+    """导出待精分曲目与当前分类方案契约，供本机 Agent 免 API Key 协同精分。"""
+    cfg = store.get_buckets_config()
+    ws = store.get_workspace() or {}
+    items = _build_enriched_songs()
+    lyrics_cache = store.get_lyrics_cache()
+
+    selected = []
+    for it in items:
+        if it["locked"]:
+            continue
+        if scope == "low_confidence" and it["confidence"] != "low":
+            continue
+        elif scope == "unclassified" and it["bucket_id"] != "unclassified":
+            continue
+        elif scope.startswith("bucket:"):
+            target_bid = scope.split(":", 1)[1]
+            if it["bucket_id"] != target_bid:
+                continue
+        selected.append(it)
+
+    batch = selected[: max(1, min(limit, 300))]
+    compact_songs = []
+    for it in batch:
+        rec: Dict[str, Any] = {
+            "id": it["id"],
+            "name": it["name"],
+            "artists": it["artist_list"],
+            "album": it["album"],
+            "year": it["year"],
+            "current": {
+                "bucket_id": it["bucket_id"],
+                "language": it["language"],
+                "mood": it["mood"],
+                "genre": it["genre"],
+                "confidence": it["confidence"],
+            },
+        }
+        if with_lyrics:
+            raw_lrc = lyrics_cache.get(str(it["id"]), "")
+            if raw_lrc == "__NOLYRIC__":
+                rec["lyric_snippet"] = "[纯音乐]"
+            elif raw_lrc:
+                cleaned = PlaylistClassifier._clean_lyric(raw_lrc)
+                rec["lyric_snippet"] = cleaned[:160].replace("\n", " / ")
+        compact_songs.append(rec)
+
+    src_pls = ws.get("source_playlists") or []
+    return {
+        "playlist_id": src_pls[0]["id"] if src_pls else cfg.get("source_playlist_id"),
+        "playlist_name": ws.get("name") or "",
+        "scope": scope,
+        "total_candidates": len(selected),
+        "exported_count": len(compact_songs),
+        "buckets": [
+            {"id": b["id"], "name": b["name"], "description": b.get("description") or ""}
+            for b in (cfg.get("buckets") or [])
+        ],
+        "valid_enums": {
+            "languages": LANG_ORDER,
+            "moods": MOOD_ORDER,
+            "genres": GENRE_ORDER,
+        },
+        "songs": compact_songs,
+    }
+
+
+def apply_agent_classifications(
+    items: List[Dict[str, Any]], *, force_locked: bool = False, source_label: str = "agent"
+) -> Dict[str, Any]:
+    """将 Agent 精分结果做强枚举与合法桶校验后原子落盘。"""
+    cfg = store.get_buckets_config()
+    ws = store.get_workspace() or {}
+    clf = PlaylistClassifier(cfg, store.get_llm_config())
+    valid_bucket_ids = {b["id"] for b in (cfg.get("buckets") or [])}
+    songs_by_id = {str(s["id"]): s for s in (ws.get("songs") or [])}
+    existing = store.get_classifications()
+    now = int(time.time())
+
+    applied = 0
+    skipped_locked = 0
+    invalid = 0
+    for item in items:
+        sid = str(item.get("id") or "").strip()
+        if not sid:
+            invalid += 1
+            continue
+        prev = dict(existing.get(sid) or {})
+        if prev.get("locked") and not force_locked:
+            skipped_locked += 1
+            continue
+        bid = item.get("bucket_id") or prev.get("bucket_id")
+        if bid not in valid_bucket_ids:
+            invalid += 1
+            continue
+        lang = PlaylistClassifier._sanitize_enum(
+            item.get("language") or prev.get("language"),
+            kb.VALID_LANGUAGES,
+            prev.get("language") or "国语",
+            kb.LANGUAGE_ALIASES,
+        )
+        mood = PlaylistClassifier._sanitize_enum(
+            item.get("mood") or prev.get("mood"),
+            kb.VALID_MOODS,
+            prev.get("mood") or "温暖抒情",
+            kb.MOOD_ALIASES,
+        )
+        genre = PlaylistClassifier._sanitize_enum(
+            item.get("genre") or prev.get("genre"),
+            kb.VALID_GENRES,
+            prev.get("genre") or "流行",
+            kb.GENRE_ALIASES,
+        )
+        song_obj = songs_by_id.get(sid)
+        if song_obj:
+            prof = clf._lookup_artist_profile(song_obj.get("artists") or [])
+            tags = clf._detect_tags(song_obj, genre, mood, prof)
+        else:
+            tags = prev.get("tags") or []
+        existing[sid] = {
+            "bucket_id": bid,
+            "language": lang,
+            "mood": mood,
+            "genre": genre,
+            "tags": tags,
+            "confidence": "high",
+            "source": source_label,
+            "engine_version": PlaylistClassifier.ENGINE_VERSION,
+            "locked": bool(item.get("lock", False)),
+            "reason": item.get("reason") or "Agent 语义精分",
+            "updated_at": now,
+        }
+        applied += 1
+
+    if applied:
+        store.save_classifications(existing)
+    return {
+        "ok": True,
+        "applied": applied,
+        "skipped_locked": skipped_locked,
+        "invalid": invalid,
+    }
+
+
 # ---------- Pydantic 请求模型（全量使用 Optional/List 兼容 Python 3.9） ----------
 
 class SongPatchBody(BaseModel):
@@ -514,6 +1152,35 @@ class SongPatchBody(BaseModel):
     genre: Optional[str] = None
 
 
+class BatchSongsBody(BaseModel):
+    song_ids: List[int]
+    bucket_id: Optional[str] = None
+    language: Optional[str] = None
+    mood: Optional[str] = None
+    genre: Optional[str] = None
+    lock: bool = True
+
+
+class BatchByArtistBody(BaseModel):
+    artist: str
+    bucket_id: Optional[str] = None
+    language: Optional[str] = None
+    mood: Optional[str] = None
+    genre: Optional[str] = None
+
+
+class UnlockSongsBody(BaseModel):
+    song_ids: Optional[List[int]] = None
+    unlock_all: bool = False
+    reclassify: bool = True
+
+
+class ReclassifyBody(BaseModel):
+    scope: str = "all_unlocked"  # all_unlocked | low_confidence | filtered
+    use_llm: bool = False
+    filters: Optional[Dict[str, Any]] = None
+
+
 class RefreshBody(BaseModel):
     playlist_input: Optional[str] = None
     use_llm: bool = False
@@ -521,7 +1188,19 @@ class RefreshBody(BaseModel):
 
 class MergePlaylistsBody(BaseModel):
     playlist_inputs: List[str]
+    merge_name: Optional[str] = None
     use_llm: bool = False
+
+
+class LoadAllOwnedBody(BaseModel):
+    include_subscribed: bool = False
+    exclude_tool_generated: bool = True
+    merge_name: Optional[str] = None
+    use_llm: bool = False
+
+
+class SwitchPlaylistBody(BaseModel):
+    playlist_id: Any
 
 
 class BucketRulesModel(BaseModel):
@@ -565,18 +1244,77 @@ class SyncExecuteBody(BaseModel):
     privacy: bool = True
     bucket_ids: Optional[List[str]] = None
     name_overrides: Optional[Dict[str, str]] = None
+    mode: str = "copy"  # copy（增量追加） | move（严格差量对齐，移出改桶旧歌）
+    sort: str = "recent"  # recent | dust | pop | year_asc | year_desc | shuffle
 
 
 class CustomSyncBody(BaseModel):
     playlist_name: str = "随心听"
     mode: str = "replace"
     privacy: bool = True
+    sort: str = "recent"
+    limit: Optional[int] = None
     bucket: str = "all"
+    buckets: Optional[List[str]] = None
     language: str = "all"
+    languages: Optional[List[str]] = None
+    exclude_languages: Optional[List[str]] = None
     mood: str = "all"
+    moods: Optional[List[str]] = None
+    exclude_moods: Optional[List[str]] = None
     genre: str = "all"
+    genres: Optional[List[str]] = None
+    exclude_genres: Optional[List[str]] = None
     tag: str = "all"
+    tags: Optional[List[str]] = None
+    exclude_tags: Optional[List[str]] = None
+    year_min: Optional[int] = None
+    year_max: Optional[int] = None
+    playable: str = "all"
+    availability: str = "all"
+    confidence: str = "all"
+    artist: str = ""
+    source_playlist: str = ""
     q: str = ""
+
+
+class GreySyncBody(BaseModel):
+    playlist_name: str = "灰歌待复活"
+    mode: str = "replace"
+    privacy: bool = True
+
+
+class ArchaeologyDrawBody(BaseModel):
+    count: int = 30
+    dust_percent: int = 30
+    exclude_recent: bool = True
+    exclude_grey: bool = True
+    artist_spread: bool = True
+
+
+class ArchaeologySyncBody(BaseModel):
+    song_ids: List[int]
+    playlist_name: str = "每日考古"
+    privacy: bool = True
+
+
+class SmartPlaylistSaveBody(BaseModel):
+    id: Optional[str] = None
+    name: str
+    filters: Dict[str, Any] = {}
+    sort: str = "recent"
+    limit: Optional[int] = None
+    privacy: bool = True
+    mode: str = "replace"
+
+
+class SmartPlaylistSyncBody(BaseModel):
+    ids: Optional[List[str]] = None
+
+
+class AgentApplyBody(BaseModel):
+    items: List[Dict[str, Any]]
+    force_locked: bool = False
 
 
 class CookieLoginBody(BaseModel):
@@ -686,39 +1424,31 @@ def _ensure_classifications_upgraded() -> Tuple[Dict[str, Any], Optional[Dict[st
 @app.get("/api/overview")
 def api_overview():
     cfg, ws, cls_map = _ensure_classifications_upgraded()
+    all_items = _build_enriched_songs()
     songs = (ws or {}).get("songs") or []
-    cnt = Counter()
-    manual_count = 0
-    unavailable_count = 0
-    vip_count = 0
-
-    for s in songs:
-        entry = cls_map.get(str(s["id"]))
-        if entry:
-            cnt[entry.get("bucket_id", "unclassified")] += 1
-            if entry.get("locked"):
-                manual_count += 1
-        else:
-            cnt["unclassified"] += 1
-        playable = s.get("playable") or ("vip" if s.get("fee") == 1 else "ok")
-        if playable == "unavailable":
-            unavailable_count += 1
-        elif playable == "vip":
-            vip_count += 1
+    cnt = Counter(it["bucket_id"] for it in all_items)
+    manual_count = sum(1 for it in all_items if it["locked"])
+    low_conf_count = sum(1 for it in all_items if it["confidence"] == "low" and not it["locked"])
+    unavailable_count = sum(1 for it in all_items if it["playable"] == "unavailable")
+    vip_count = sum(1 for it in all_items if it["playable"] == "vip")
+    dusty_count = sum(1 for it in all_items if it["is_dusty"])
+    has_playable_data = any(it.get("has_playable_field") for it in all_items)
 
     buckets_out = []
-    total = len(songs) or 1
+    total = len(all_items) or 1
     for b in cfg.get("buckets") or []:
         c = cnt[b["id"]]
-        buckets_out.append({**b, "count": c, "percent": round(c / total * 100, 1) if songs else 0.0})
+        buckets_out.append({**b, "count": c, "percent": round(c / total * 100, 1) if all_items else 0.0})
 
     source_pls = (ws or {}).get("source_playlists") or []
     first_pid = source_pls[0]["id"] if source_pls else cfg.get("source_playlist_id")
     rec = _recommend_template(songs, cls_map)
 
     llm_cfg = store.get_llm_config()
+    smart_list = store.get_smart_playlists()
+    arch_hist = store.get_archaeology_history()
     return {
-        "has_playlist": bool(songs),
+        "has_playlist": bool(all_items),
         "scheme_name": cfg.get("scheme_name", "华语均衡 5 分法"),
         "template_id": cfg.get("template_id", "balanced_zh"),
         "recommended_template": rec,
@@ -728,18 +1458,24 @@ def api_overview():
             "name": (ws or {}).get("name") or "尚未导入歌单",
             "mode": (ws or {}).get("mode", "single"),
             "source_playlists": source_pls,
-            "track_count": len(songs),
-            "raw_total_count": (ws or {}).get("raw_total_count", len(songs)),
+            "track_count": len(all_items),
+            "raw_total_count": (ws or {}).get("raw_total_count", len(all_items)),
             "dedup_removed_count": (ws or {}).get("dedup_removed_count", 0),
             "duplicate_examples": (ws or {}).get("duplicate_examples") or [],
             "updated_at": (ws or {}).get("updated_at"),
         },
         "health": {
+            "has_playable_data": has_playable_data,
             "dedup_removed": (ws or {}).get("dedup_removed_count", 0),
             "unavailable_count": unavailable_count,
             "vip_count": vip_count,
+            "dusty_count": dusty_count,
         },
         "manual_locked_count": manual_count,
+        "low_confidence_count": low_conf_count,
+        "smart_playlists_count": len(smart_list),
+        "archaeology_drawn_count": len(arch_hist.get("drawn") or {}),
+        "local_playlists": store.list_local_playlists(),
         "buckets": buckets_out,
         "templates": [
             {
@@ -801,35 +1537,61 @@ def api_apply_template(body: ApplyTemplateBody):
 @app.get("/api/songs")
 def api_songs(
     bucket: str = Query(default="all"),
+    buckets: str = Query(default=""),
     language: str = Query(default="all"),
+    languages: str = Query(default=""),
+    exclude_languages: str = Query(default=""),
     mood: str = Query(default="all"),
+    moods: str = Query(default=""),
+    exclude_moods: str = Query(default=""),
     genre: str = Query(default="all"),
+    genres: str = Query(default=""),
+    exclude_genres: str = Query(default=""),
     tag: str = Query(default="all"),
+    tags: str = Query(default=""),
+    exclude_tags: str = Query(default=""),
+    year_min: Optional[int] = Query(default=None),
+    year_max: Optional[int] = Query(default=None),
+    playable: str = Query(default="all"),
+    availability: str = Query(default="all"),
+    confidence: str = Query(default="all"),
+    artist: str = Query(default=""),
+    source_playlist: str = Query(default=""),
     q: str = Query(default=""),
     sort: str = Query(default="recent"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=60, ge=10, le=200),
 ):
     all_items = _build_enriched_songs()
-    q_low = q.strip().lower()
-
-    matched = [
-        it
-        for it in all_items
-        if _matches(it, bucket=bucket, language=language, mood=mood, genre=genre, tag=tag, q_low=q_low)
-    ]
-    facets = _compute_facets(
-        all_items, bucket=bucket, language=language, mood=mood, genre=genre, tag=tag, q_low=q_low
+    spec = normalize_filter_spec(
+        {
+            "bucket": bucket,
+            "buckets": buckets,
+            "language": language,
+            "languages": languages,
+            "exclude_languages": exclude_languages,
+            "mood": mood,
+            "moods": moods,
+            "exclude_moods": exclude_moods,
+            "genre": genre,
+            "genres": genres,
+            "exclude_genres": exclude_genres,
+            "tag": tag,
+            "tags": tags,
+            "exclude_tags": exclude_tags,
+            "year_min": year_min,
+            "year_max": year_max,
+            "playable": playable if playable != "all" else availability,
+            "confidence": confidence,
+            "artist": artist,
+            "source_playlist": source_playlist,
+            "q": q,
+        }
     )
 
-    if sort == "dust":
-        matched.sort(key=lambda x: x["order"], reverse=True)
-    elif sort == "pop":
-        matched.sort(key=lambda x: x["pop"], reverse=True)
-    elif sort == "year_asc":
-        matched.sort(key=lambda x: x["year"] if x["year"] != "-" else "9999")
-    else:
-        matched.sort(key=lambda x: x["order"])
+    matched = [it for it in all_items if matches_filters(it, spec)]
+    facets = _compute_facets_from_spec(all_items, spec)
+    matched = sort_song_items(matched, sort)
 
     total_matched = len(matched)
     start = (page - 1) * page_size
@@ -843,6 +1605,171 @@ def api_songs(
         "facets": facets,
         "items": page_items,
     }
+
+
+@app.post("/api/songs/batch")
+def api_batch_update_songs(body: BatchSongsBody):
+    if not body.song_ids:
+        raise HTTPException(status_code=400, detail="请至少勾选一首歌曲")
+    cfg = store.get_buckets_config()
+    if body.bucket_id:
+        valid = {b["id"] for b in (cfg.get("buckets") or [])}
+        if body.bucket_id not in valid:
+            raise HTTPException(status_code=400, detail="无效的歌单分类 ID")
+    if body.language and body.language not in kb.VALID_LANGUAGES:
+        raise HTTPException(status_code=400, detail="无效的语种选项")
+    if body.mood and body.mood not in kb.VALID_MOODS:
+        raise HTTPException(status_code=400, detail="无效的情绪选项")
+    if body.genre and body.genre not in kb.VALID_GENRES:
+        raise HTTPException(status_code=400, detail="无效的曲风选项")
+
+    updated = store.batch_update_songs(
+        body.song_ids,
+        bucket_id=body.bucket_id,
+        language=body.language,
+        mood=body.mood,
+        genre=body.genre,
+        lock=body.lock,
+        reason="批量微调",
+    )
+    return {"ok": True, "updated": updated}
+
+
+@app.post("/api/songs/batch_by_artist")
+def api_batch_by_artist(body: BatchByArtistBody):
+    artist = body.artist.strip()
+    if not artist:
+        raise HTTPException(status_code=400, detail="请指定歌手名称")
+    all_items = _build_enriched_songs()
+    target_low = artist.lower()
+    ids = [
+        it["id"]
+        for it in all_items
+        if any(a.lower() == target_low for a in it.get("artist_list") or [])
+    ]
+    if not ids:
+        raise HTTPException(status_code=404, detail=f"当前曲库中未找到歌手「{artist}」的歌曲")
+    cfg = store.get_buckets_config()
+    if body.bucket_id:
+        valid = {b["id"] for b in (cfg.get("buckets") or [])}
+        if body.bucket_id not in valid:
+            raise HTTPException(status_code=400, detail="无效的歌单分类 ID")
+    updated = store.batch_update_songs(
+        ids,
+        bucket_id=body.bucket_id,
+        language=body.language,
+        mood=body.mood,
+        genre=body.genre,
+        lock=True,
+        reason=f"按歌手批量修正({artist})",
+    )
+    return {"ok": True, "artist": artist, "updated": updated}
+
+
+@app.post("/api/songs/unlock")
+def api_unlock_songs(body: UnlockSongsBody):
+    if not body.unlock_all and not body.song_ids:
+        raise HTTPException(status_code=400, detail="请指定要解锁的歌曲")
+    unlocked = store.unlock_songs(body.song_ids, unlock_all=body.unlock_all)
+    if unlocked and body.reclassify:
+        cfg = store.get_buckets_config()
+        ws = store.get_workspace()
+        songs = (ws or {}).get("songs") or []
+        if songs:
+            target_set = None if body.unlock_all else {str(x) for x in (body.song_ids or [])}
+            clf = PlaylistClassifier(cfg, store.get_llm_config())
+            cls_map = clf.classify_all(
+                songs,
+                store.get_classifications(),
+                store.get_lyrics_cache(),
+                use_llm=False,
+                only_unclassified=False,
+                target_ids=target_set,
+            )
+            store.save_classifications(cls_map)
+    return {"ok": True, "unlocked": unlocked}
+
+
+@app.get("/api/songs/{song_id}/lyric")
+def api_song_lyric(song_id: int):
+    ws = store.get_workspace()
+    song = next((s for s in ((ws or {}).get("songs") or []) if int(s["id"]) == song_id), None)
+    cache = store.get_lyrics_cache()
+    sid = str(song_id)
+    raw_lyric = cache.get(sid)
+    fetched_now = False
+    if raw_lyric is None:
+        try:
+            raw_lyric = provider.fetch_song_lyric(song_id)
+            if raw_lyric:
+                cache[sid] = raw_lyric
+                store.save_lyrics_cache(cache)
+                fetched_now = True
+        except Exception:
+            raw_lyric = ""
+
+    is_instrumental = raw_lyric == "__NOLYRIC__" or "纯音乐，请欣赏" in (raw_lyric or "")
+    lines = []
+    if raw_lyric and not is_instrumental:
+        for line in raw_lyric.splitlines():
+            txt = re.sub(r"\[[^\]]*\]", "", line).strip()
+            if txt:
+                lines.append(txt)
+
+    return {
+        "song_id": song_id,
+        "name": (song or {}).get("name") or f"歌曲 {song_id}",
+        "artists": " / ".join((song or {}).get("artists") or []),
+        "album": (song or {}).get("album") or "",
+        "is_instrumental": is_instrumental,
+        "lines": lines,
+        "fetched_now": fetched_now,
+        "web_url": f"https://music.163.com/#/song?id={song_id}",
+        "app_url": f"orpheus://song/{song_id}",
+        "outchain_url": f"https://music.163.com/outchain/player?type=2&id={song_id}&auto=0&height=66",
+    }
+
+
+@app.post("/api/classify/rerun")
+def api_rerun_classify(body: ReclassifyBody):
+    cfg = store.get_buckets_config()
+    ws = store.get_workspace()
+    songs = (ws or {}).get("songs") or []
+    if not songs:
+        raise HTTPException(status_code=400, detail="尚未导入歌单")
+
+    all_items = _build_enriched_songs()
+    target_ids: Optional[Set[str]] = None
+    if body.scope == "low_confidence":
+        target_ids = {str(it["id"]) for it in all_items if not it["locked"] and it["confidence"] == "low"}
+    elif body.scope == "filtered":
+        spec = normalize_filter_spec(body.filters or {})
+        target_ids = {str(it["id"]) for it in all_items if not it["locked"] and matches_filters(it, spec)}
+    else:
+        target_ids = {str(it["id"]) for it in all_items if not it["locked"]}
+
+    if not target_ids:
+        return {"ok": True, "processed": 0, "message": "没有需要重跑的未锁定曲目"}
+
+    if body.use_llm:
+        llm_cfg = store.get_llm_config()
+        if not llm_cfg.get("enabled") or not llm_cfg.get("api_key"):
+            raise HTTPException(
+                status_code=400,
+                detail="尚未启用或配置外部 AI API Key；也可以直接使用本机 Agent 免 Key 协同精分。",
+            )
+
+    clf = PlaylistClassifier(cfg, store.get_llm_config())
+    cls_map = clf.classify_all(
+        songs,
+        store.get_classifications(),
+        store.get_lyrics_cache(),
+        use_llm=body.use_llm,
+        only_unclassified=False,
+        target_ids=target_ids,
+    )
+    store.save_classifications(cls_map)
+    return {"ok": True, "processed": len(target_ids), "use_llm": body.use_llm}
 
 
 @app.patch("/api/songs/{song_id}/bucket")
@@ -873,13 +1800,18 @@ def api_update_song_meta(song_id: int, body: SongPatchBody):
 # ---------- 全账号歌单列举、单歌单导入与多歌单合并去重 ----------
 
 @app.get("/api/netease/playlists")
-def api_list_user_playlists():
-    """获取当前登录账号下的全部自建歌单（支持多选合并整理）。"""
+def api_list_user_playlists(include_subscribed: bool = Query(default=False)):
+    """获取当前登录账号下的歌单（默认自建歌单，可选包含收藏歌单），自动标记红心与工具输出歌单。"""
     status = provider.get_login_status()
     if not status.get("logged_in"):
         raise HTTPException(status_code=401, detail="请先登录网易云音乐")
     try:
-        playlists = provider.list_user_playlists()
+        tool_names = _tool_generated_playlist_names()
+        playlists = provider.list_user_playlists(include_subscribed=include_subscribed)
+        for pl in playlists:
+            name = (pl.get("name") or "").strip()
+            pl["is_liked"] = pl.get("specialType") == 5
+            pl["is_tool_generated"] = (not pl["is_liked"]) and (name in tool_names)
         return {"account": status, "playlists": playlists}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"拉取账号歌单列表失败: {exc}")
@@ -901,9 +1833,96 @@ def api_merge_playlists(body: MergePlaylistsBody):
     if not pids:
         raise HTTPException(status_code=400, detail="未解析出有效的歌单 ID")
     try:
-        return _import_and_merge_playlists(pids, use_llm=body.use_llm)
+        return _import_and_merge_playlists(pids, use_llm=body.use_llm, custom_name=body.merge_name)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"合并拉取歌单失败: {exc}")
+
+
+@app.post("/api/playlist/load_all_owned")
+def api_load_all_owned_playlists(body: LoadAllOwnedBody):
+    """一键拉取并合并去重当前账号下的全部自建源歌单（默认自动排除工具生成的分类/智能歌单防套娃）。"""
+    status = provider.get_login_status()
+    if not status.get("logged_in"):
+        raise HTTPException(status_code=401, detail="请先登录网易云音乐")
+    try:
+        tool_names = _tool_generated_playlist_names()
+        all_pls = provider.list_user_playlists(include_subscribed=body.include_subscribed)
+        picked: List[int] = []
+        for pl in all_pls:
+            if not body.include_subscribed and not pl.get("is_owner", True):
+                continue
+            name = (pl.get("name") or "").strip()
+            if body.exclude_tool_generated and pl.get("specialType") != 5 and name in tool_names:
+                continue
+            if (pl.get("trackCount") or 0) <= 0:
+                continue
+            picked.append(int(pl["id"]))
+        if not picked:
+            raise HTTPException(status_code=404, detail="未找到可整理的自建源歌单")
+        default_name = (
+            f"全部歌单总库（{len(picked)} 个歌单）"
+            if body.include_subscribed
+            else f"全部自建歌单总库（{len(picked)} 个）"
+        )
+        return _import_and_merge_playlists(
+            picked,
+            use_llm=body.use_llm,
+            custom_name=(body.merge_name or "").strip() or (default_name if len(picked) > 1 else None),
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"拉取全部歌单失败: {exc}")
+
+
+@app.get("/api/playlists/local")
+def api_local_playlists():
+    cfg = store.get_buckets_config()
+    ws = store.get_workspace() or {}
+    return {
+        "current_id": cfg.get("source_playlist_id"),
+        "current_mode": ws.get("mode", "single"),
+        "current_name": ws.get("name") or "",
+        "playlists": store.list_local_playlists(),
+    }
+
+
+@app.post("/api/playlists/switch")
+def api_switch_local_playlist(body: SwitchPlaylistBody):
+    pl = store.get_playlist(body.playlist_id)
+    if not pl or not pl.get("songs"):
+        raise HTTPException(status_code=404, detail="未找到该本地歌单缓存")
+    pid = pl["playlist_id"]
+    name = pl.get("name") or f"歌单_{pid}"
+    songs = pl.get("songs") or []
+    workspace = {
+        "mode": "single",
+        "name": name,
+        "source_playlists": [{"id": int(pid), "name": name, "raw_count": len(songs)}],
+        "raw_total_count": len(songs),
+        "dedup_removed_count": 0,
+        "duplicate_examples": [],
+        "updated_at": pl.get("updated_at") or int(time.time()),
+        "songs": songs,
+    }
+    cfg = store.get_buckets_config()
+    cfg["source_playlist_id"] = pid
+    cfg["source_playlist_ids"] = [int(pid)]
+    store.save_buckets_config(cfg)
+    store.save_workspace(workspace)
+    return {"ok": True, "playlist_id": pid, "name": name, "track_count": len(songs)}
+
+
+@app.delete("/api/playlists/local/{playlist_id}")
+def api_delete_local_playlist(playlist_id: str):
+    cfg = store.get_buckets_config()
+    if str(cfg.get("source_playlist_id") or "") == str(playlist_id):
+        raise HTTPException(status_code=400, detail="不能删除当前正在使用的歌单缓存，请先切换到其他歌单")
+    path = store.playlist_file(playlist_id)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="未找到该本地歌单缓存")
+    path.unlink()
+    return {"ok": True}
 
 
 @app.post("/api/playlist/refresh")
@@ -1054,34 +2073,48 @@ def api_logout():
     return {"ok": True}
 
 
-# ---------- 固定分类歌单同步（含 specialType == 5 红心保护） ----------
+# ---------- 固定分类歌单同步（含 Move/Copy Diff、歌手打散洗牌、行内改名与 specialType == 5 红心保护） ----------
 
-def _collect_bucket_song_ids() -> Tuple[Dict[str, Any], Dict[str, List[int]]]:
+def _collect_bucket_items(
+    sort: str = "recent",
+) -> Tuple[Dict[str, Any], Dict[str, List[Dict[str, Any]]], Dict[int, Dict[str, Any]]]:
     cfg = store.get_buckets_config()
-    ws = store.get_workspace()
-    songs = (ws or {}).get("songs") or []
-    cls_map = store.get_classifications()
-    grouped: Dict[str, List[int]] = {b["id"]: [] for b in (cfg.get("buckets") or [])}
-    for s in songs:
-        bid = (cls_map.get(str(s["id"])) or {}).get("bucket_id")
+    all_items = _build_enriched_songs()
+    by_id = {it["id"]: it for it in all_items}
+    grouped: Dict[str, List[Dict[str, Any]]] = {b["id"]: [] for b in (cfg.get("buckets") or [])}
+    for it in all_items:
+        bid = it["bucket_id"]
         if bid in grouped:
-            grouped[bid].append(int(s["id"]))
-    return cfg, grouped
+            grouped[bid].append(it)
+    for bid in grouped:
+        grouped[bid] = sort_song_items(grouped[bid], sort)
+    return cfg, grouped, by_id
+
+
+def _collect_bucket_song_ids(sort: str = "recent") -> Tuple[Dict[str, Any], Dict[str, List[int]]]:
+    cfg, grouped, _ = _collect_bucket_items(sort=sort)
+    return cfg, {bid: [it["id"] for it in items] for bid, items in grouped.items()}
 
 
 @app.get("/api/sync/preview")
-def api_sync_preview(privacy: bool = Query(default=True)):
+def api_sync_preview(
+    privacy: bool = Query(default=True),
+    mode: str = Query(default="copy"),
+    sort: str = Query(default="recent"),
+):
     status = provider.get_login_status()
     if not status.get("logged_in"):
         raise HTTPException(status_code=401, detail="请先登录网易云音乐")
 
-    cfg, grouped = _collect_bucket_song_ids()
+    cfg, grouped, by_id = _collect_bucket_items(sort=sort)
     existing_playlists = provider.list_user_playlists()
     by_name = {pl["name"]: pl for pl in existing_playlists}
 
     plan = []
     for b in cfg.get("buckets") or []:
-        target_ids = grouped.get(b["id"]) or []
+        target_items = grouped.get(b["id"]) or []
+        target_ids = [it["id"] for it in target_items]
+        target_set = set(target_ids)
         matched = by_name.get(b["name"])
         if matched and matched.get("specialType") == 5:
             plan.append(
@@ -1095,24 +2128,45 @@ def api_sync_preview(privacy: bool = Query(default=True)):
                     "existing_count": matched.get("trackCount", 0),
                     "target_total": len(target_ids),
                     "will_add": 0,
+                    "will_remove": 0,
                     "will_skip": len(target_ids),
+                    "to_add_songs": [],
+                    "to_remove_songs": [],
                     "privacy": bool(matched.get("privacy", 0) == 10),
                 }
             )
         elif matched:
-            existing_ids = set(provider.get_playlist_track_ids(matched["id"]))
-            to_add = [tid for tid in target_ids if tid not in existing_ids]
+            existing_ids = provider.get_playlist_track_ids(matched["id"])
+            existing_set = set(existing_ids)
+            to_add = [it for it in target_items if it["id"] not in existing_set]
+            to_remove_ids = [tid for tid in existing_ids if tid not in target_set] if mode == "move" else []
+            to_remove_songs = []
+            for tid in to_remove_ids[:120]:
+                info = by_id.get(tid)
+                to_remove_songs.append(
+                    {
+                        "id": tid,
+                        "name": info["name"] if info else f"曲目 #{tid}",
+                        "artists": info["artists"] if info else "非当前分类曲目",
+                    }
+                )
             plan.append(
                 {
                     "bucket_id": b["id"],
                     "name": b["name"],
-                    "action": "update",
+                    "action": "move_sync" if mode == "move" else "update",
                     "blocked": False,
                     "existing_playlist_id": matched["id"],
                     "existing_count": len(existing_ids),
                     "target_total": len(target_ids),
                     "will_add": len(to_add),
+                    "will_remove": len(to_remove_ids),
                     "will_skip": len(target_ids) - len(to_add),
+                    "to_add_songs": [
+                        {"id": s["id"], "name": s["name"], "artists": s["artists"]}
+                        for s in to_add[:120]
+                    ],
+                    "to_remove_songs": to_remove_songs,
                     "privacy": bool(matched.get("privacy", 0) == 10),
                 }
             )
@@ -1127,22 +2181,30 @@ def api_sync_preview(privacy: bool = Query(default=True)):
                     "existing_count": 0,
                     "target_total": len(target_ids),
                     "will_add": len(target_ids),
+                    "will_remove": 0,
                     "will_skip": 0,
+                    "to_add_songs": [
+                        {"id": s["id"], "name": s["name"], "artists": s["artists"]}
+                        for s in target_items[:120]
+                    ],
+                    "to_remove_songs": [],
                     "privacy": privacy,
                 }
             )
 
-    return {"account": status, "plan": plan}
+    return {"account": status, "mode": mode, "sort": sort, "plan": plan}
 
 
 def _run_sync_worker(
     privacy: bool,
     bucket_ids: Optional[List[str]],
     name_overrides: Optional[Dict[str, str]] = None,
+    mode: str = "copy",
+    sort: str = "recent",
 ) -> None:
     global _sync_state
     try:
-        cfg, grouped = _collect_bucket_song_ids()
+        cfg, grouped = _collect_bucket_song_ids(sort=sort)
         buckets = cfg.get("buckets") or []
         if bucket_ids:
             selected = set(bucket_ids)
@@ -1160,9 +2222,9 @@ def _run_sync_worker(
             target_name = str(overrides.get(b["id"]) or "").strip() or b["name"]
             _sync_state["current_bucket"] = target_name
             target_ids = grouped.get(b["id"]) or []
-            if not target_ids:
+            if not target_ids and mode != "move":
                 _sync_state["results"].append(
-                    {"name": target_name, "action": "跳过空分类", "added": 0, "skipped": 0, "errors": []}
+                    {"name": target_name, "action": "跳过空分类", "added": 0, "removed": 0, "skipped": 0, "errors": []}
                 )
                 _sync_state["done_buckets"] += 1
                 continue
@@ -1176,6 +2238,7 @@ def _run_sync_worker(
                         "playlist_id": matched["id"],
                         "action": "安全拦截",
                         "added": 0,
+                        "removed": 0,
                         "skipped": len(target_ids),
                         "errors": ["禁止向「我喜欢的音乐」源歌单（specialType=5）写入，请修改目标歌单名"],
                     }
@@ -1185,15 +2248,26 @@ def _run_sync_worker(
 
             if matched:
                 pid = matched["id"]
-                action = "复用已有歌单"
+                if mode == "move":
+                    res = provider.replace_playlist_tracks(pid, target_ids)
+                    action = f"严格对齐（+{res['added']} / -{res['removed']}）"
+                else:
+                    res = provider.sync_tracks_incremental(pid, target_ids)
+                    action = "增量追加"
             else:
+                if not target_ids:
+                    _sync_state["results"].append(
+                        {"name": target_name, "action": "跳过空分类", "added": 0, "removed": 0, "skipped": 0, "errors": []}
+                    )
+                    _sync_state["done_buckets"] += 1
+                    continue
                 created = provider.create_playlist(target_name, privacy=privacy)
                 pid = created["id"]
                 by_name[target_name] = {"id": pid, "name": target_name, "specialType": 0}
                 action = "新建隐私歌单" if privacy else "新建公开歌单"
                 time.sleep(0.6)
+                res = provider.sync_tracks_incremental(pid, target_ids)
 
-            res = provider.sync_tracks_incremental(pid, target_ids)
             _sync_state["results"].append(
                 {
                     "bucket_id": b["id"],
@@ -1201,6 +2275,7 @@ def _run_sync_worker(
                     "playlist_id": pid,
                     "action": action,
                     "added": res["added"],
+                    "removed": res.get("removed", 0),
                     "skipped": res["skipped"],
                     "errors": res["errors"],
                 }
@@ -1239,7 +2314,7 @@ def api_sync_execute(body: SyncExecuteBody):
 
     threading.Thread(
         target=_run_sync_worker,
-        args=(body.privacy, body.bucket_ids, body.name_overrides),
+        args=(body.privacy, body.bucket_ids, body.name_overrides, body.mode, body.sort),
         daemon=True,
     ).start()
     return {"ok": True}
@@ -1317,19 +2392,11 @@ def api_sync_custom(body: CustomSyncBody):
         raise HTTPException(status_code=401, detail="请先登录网易云音乐")
 
     all_items = _build_enriched_songs()
-    matched = [
-        it
-        for it in all_items
-        if _matches(
-            it,
-            bucket=body.bucket,
-            language=body.language,
-            mood=body.mood,
-            genre=body.genre,
-            tag=body.tag,
-            q_low=body.q.strip().lower(),
-        )
-    ]
+    spec = normalize_filter_spec(body.model_dump())
+    matched = [it for it in all_items if matches_filters(it, spec)]
+    matched = sort_song_items(matched, body.sort)
+    if body.limit and body.limit > 0:
+        matched = matched[: body.limit]
     if not matched:
         raise HTTPException(status_code=400, detail="当前筛选条件没有匹配到任何歌曲")
 
@@ -1360,6 +2427,13 @@ def api_sync_status():
     return _sync_state
 
 
+@app.get("/api/export/grey", response_class=PlainTextResponse)
+def api_export_grey():
+    report = compute_health_report()
+    lines = [f"{it['name']} - {it['artists']}" for it in report["grey_songs"]]
+    return PlainTextResponse("\n".join(lines))
+
+
 @app.get("/api/export/{bucket_id}", response_class=PlainTextResponse)
 def api_export_text(bucket_id: str):
     all_items = _build_enriched_songs()
@@ -1374,17 +2448,388 @@ def api_export_text(bucket_id: str):
 @app.get("/api/export_filtered", response_class=PlainTextResponse)
 def api_export_filtered(
     bucket: str = Query(default="all"),
+    buckets: str = Query(default=""),
     language: str = Query(default="all"),
+    languages: str = Query(default=""),
+    exclude_languages: str = Query(default=""),
     mood: str = Query(default="all"),
+    moods: str = Query(default=""),
+    exclude_moods: str = Query(default=""),
     genre: str = Query(default="all"),
+    genres: str = Query(default=""),
+    exclude_genres: str = Query(default=""),
     tag: str = Query(default="all"),
+    tags: str = Query(default=""),
+    exclude_tags: str = Query(default=""),
+    year_min: Optional[int] = Query(default=None),
+    year_max: Optional[int] = Query(default=None),
+    playable: str = Query(default="all"),
+    availability: str = Query(default="all"),
+    confidence: str = Query(default="all"),
+    artist: str = Query(default=""),
+    source_playlist: str = Query(default=""),
     q: str = Query(default=""),
+    sort: str = Query(default="recent"),
 ):
     all_items = _build_enriched_songs()
-    q_low = q.strip().lower()
-    lines = [
-        f"{it['name']} - {it['artists']}"
-        for it in all_items
-        if _matches(it, bucket=bucket, language=language, mood=mood, genre=genre, tag=tag, q_low=q_low)
-    ]
+    spec = normalize_filter_spec(
+        {
+            "bucket": bucket,
+            "buckets": buckets,
+            "language": language,
+            "languages": languages,
+            "exclude_languages": exclude_languages,
+            "mood": mood,
+            "moods": moods,
+            "exclude_moods": exclude_moods,
+            "genre": genre,
+            "genres": genres,
+            "exclude_genres": exclude_genres,
+            "tag": tag,
+            "tags": tags,
+            "exclude_tags": exclude_tags,
+            "year_min": year_min,
+            "year_max": year_max,
+            "playable": playable if playable != "all" else availability,
+            "confidence": confidence,
+            "artist": artist,
+            "source_playlist": source_playlist,
+            "q": q,
+        }
+    )
+    matched = sort_song_items([it for it in all_items if matches_filters(it, spec)], sort)
+    lines = [f"{it['name']} - {it['artists']}" for it in matched]
     return PlainTextResponse("\n".join(lines))
+
+
+# ---------- 歌单体检、版权回填扫描与独立「灰歌待复活」歌单 ----------
+
+@app.get("/api/health")
+def api_health():
+    return compute_health_report()
+
+
+@app.post("/api/health/scan_privileges")
+def api_scan_privileges():
+    ws = store.get_workspace()
+    songs = (ws or {}).get("songs") or []
+    if not songs:
+        raise HTTPException(status_code=400, detail="尚未导入歌单")
+    try:
+        track_ids = [int(s["id"]) for s in songs]
+        play_map = provider.fetch_song_playable_map(track_ids)
+        for s in songs:
+            info = play_map.get(int(s["id"]))
+            if info is not None:
+                s["fee"] = info["fee"]
+                s["playable"] = info["playable"]
+        ws["songs"] = songs
+        ws["updated_at"] = int(time.time())
+        store.save_workspace(ws)
+        # 若为单歌单工作区，同步更新单歌单缓存文件
+        src_pls = ws.get("source_playlists") or []
+        if ws.get("mode") == "single" and len(src_pls) == 1:
+            single_pl = store.get_playlist(src_pls[0]["id"])
+            if isinstance(single_pl, dict) and single_pl.get("songs"):
+                for s in single_pl["songs"]:
+                    info = play_map.get(int(s["id"]))
+                    if info is not None:
+                        s["fee"] = info["fee"]
+                        s["playable"] = info["playable"]
+                single_pl["updated_at"] = ws["updated_at"]
+                store.save_playlist(single_pl)
+        report = compute_health_report()
+        return {
+            "ok": True,
+            "scanned": len(play_map),
+            "grey_count": report["grey_count"],
+            "vip_count": report["vip_count"],
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"扫描版权状态失败: {exc}")
+
+
+@app.post("/api/sync/grey_playlist")
+def api_sync_grey_playlist(body: GreySyncBody):
+    status = provider.get_login_status()
+    if not status.get("logged_in"):
+        raise HTTPException(status_code=401, detail="请先登录网易云音乐")
+    report = compute_health_report()
+    grey_ids = [s["id"] for s in report["grey_songs"]]
+    if not grey_ids:
+        raise HTTPException(status_code=400, detail="当前未检测到变灰无版权歌曲（可先点击「扫描版权状态」）")
+
+    custom_body = CustomSyncBody(
+        playlist_name=body.playlist_name.strip() or "灰歌待复活",
+        mode=body.mode,
+        privacy=body.privacy,
+    )
+    with _sync_lock:
+        if _sync_state["running"]:
+            raise HTTPException(status_code=409, detail="已有同步任务正在执行中，请稍候")
+        _sync_state.update(
+            {
+                "running": True,
+                "started_at": int(time.time()),
+                "finished_at": None,
+                "current_bucket": custom_body.playlist_name,
+                "done_buckets": 0,
+                "total_buckets": 1,
+                "results": [],
+                "error": None,
+            }
+        )
+    threading.Thread(
+        target=_run_custom_sync_worker, args=(custom_body, grey_ids), daemon=True
+    ).start()
+    return {"ok": True, "count": len(grey_ids), "playlist_name": custom_body.playlist_name}
+
+
+# ---------- 听歌画像大盘 ----------
+
+@app.get("/api/analytics")
+def api_analytics():
+    return compute_analytics_report()
+
+
+# ---------- 沉底考古盲盒 ----------
+
+@app.post("/api/archaeology/draw")
+def api_archaeology_draw(body: ArchaeologyDrawBody):
+    all_items = _build_enriched_songs()
+    if not all_items:
+        raise HTTPException(status_code=400, detail="尚未导入歌单")
+    total = len(all_items)
+    dust_pct = max(10, min(80, body.dust_percent))
+    start_idx = int(total * (1 - dust_pct / 100.0))
+    pool = list(all_items[start_idx:])
+    if body.exclude_grey:
+        pool = [it for it in pool if it["playable"] != "unavailable"]
+    if not pool:
+        return {"ok": True, "pool_total": 0, "fresh_remaining": 0, "used_fallback": False, "items": []}
+
+    hist = store.get_archaeology_history()
+    drawn_map = hist.get("drawn") or {}
+    fresh_pool = [it for it in pool if str(it["id"]) not in drawn_map] if body.exclude_recent else pool
+    used_fallback = False
+    if len(fresh_pool) < min(body.count, len(pool)):
+        fresh_pool = pool
+        used_fallback = True
+
+    picked_pool = smart_shuffle_items(fresh_pool) if body.artist_spread else random.sample(fresh_pool, len(fresh_pool))
+    count = max(1, min(body.count, len(picked_pool)))
+    batch = picked_pool[:count]
+
+    return {
+        "ok": True,
+        "pool_total": len(pool),
+        "fresh_remaining": max(0, len([it for it in pool if str(it["id"]) not in drawn_map])),
+        "used_fallback": used_fallback,
+        "items": batch,
+    }
+
+
+@app.post("/api/archaeology/sync")
+def api_archaeology_sync(body: ArchaeologySyncBody):
+    status = provider.get_login_status()
+    if not status.get("logged_in"):
+        raise HTTPException(status_code=401, detail="请先登录网易云音乐")
+    if not body.song_ids:
+        raise HTTPException(status_code=400, detail="请先抽取考古曲目")
+
+    hist = store.get_archaeology_history()
+    now = int(time.time())
+    for sid in body.song_ids:
+        hist["drawn"][str(sid)] = now
+    hist["last_batch"] = [int(x) for x in body.song_ids]
+    hist["updated_at"] = now
+    store.save_archaeology_history(hist)
+
+    custom_body = CustomSyncBody(
+        playlist_name=body.playlist_name.strip() or "每日考古",
+        mode="replace",
+        privacy=body.privacy,
+    )
+    with _sync_lock:
+        if _sync_state["running"]:
+            raise HTTPException(status_code=409, detail="已有同步任务正在执行中，请稍候")
+        _sync_state.update(
+            {
+                "running": True,
+                "started_at": now,
+                "finished_at": None,
+                "current_bucket": custom_body.playlist_name,
+                "done_buckets": 0,
+                "total_buckets": 1,
+                "results": [],
+                "error": None,
+            }
+        )
+    threading.Thread(
+        target=_run_custom_sync_worker,
+        args=(custom_body, [int(x) for x in body.song_ids]),
+        daemon=True,
+    ).start()
+    return {"ok": True, "count": len(body.song_ids), "playlist_name": custom_body.playlist_name}
+
+
+@app.post("/api/archaeology/reset")
+def api_archaeology_reset():
+    store.save_archaeology_history({"drawn": {}, "last_batch": [], "updated_at": int(time.time())})
+    return {"ok": True}
+
+
+# ---------- 自定义智能歌单 ----------
+
+@app.get("/api/smart_playlists")
+def api_list_smart_playlists():
+    all_items = _build_enriched_songs()
+    items = store.get_smart_playlists()
+    out = []
+    for sp in items:
+        spec = normalize_filter_spec(sp.get("filters") or {})
+        matched = [it for it in all_items if matches_filters(it, spec)]
+        limit = sp.get("limit")
+        eff_count = min(len(matched), int(limit)) if limit else len(matched)
+        out.append({**sp, "matched_count": len(matched), "effective_count": eff_count})
+    return {"items": out}
+
+
+@app.post("/api/smart_playlists")
+def api_save_smart_playlist(body: SmartPlaylistSaveBody):
+    if not body.name.strip():
+        raise HTTPException(status_code=400, detail="智能歌单名称不能为空")
+    saved = store.upsert_smart_playlist(body.model_dump())
+    return {"ok": True, "item": saved}
+
+
+@app.delete("/api/smart_playlists/{sp_id}")
+def api_delete_smart_playlist(sp_id: str):
+    ok = store.delete_smart_playlist(sp_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="未找到该智能歌单")
+    return {"ok": True}
+
+
+def _run_smart_playlists_worker(targets: List[Dict[str, Any]]) -> None:
+    global _sync_state
+    try:
+        all_items = _build_enriched_songs()
+        existing_playlists = provider.list_user_playlists()
+        by_name = {pl["name"]: pl for pl in existing_playlists}
+        _sync_state["total_buckets"] = len(targets)
+        _sync_state["done_buckets"] = 0
+        _sync_state["results"] = []
+
+        for sp in targets:
+            name = sp["name"]
+            _sync_state["current_bucket"] = name
+            spec = normalize_filter_spec(sp.get("filters") or {})
+            matched = [it for it in all_items if matches_filters(it, spec)]
+            matched = sort_song_items(matched, sp.get("sort") or "recent")
+            if sp.get("limit"):
+                matched = matched[: int(sp["limit"])]
+            track_ids = [it["id"] for it in matched]
+            if not track_ids:
+                _sync_state["results"].append(
+                    {"name": name, "action": "跳过空结果", "added": 0, "removed": 0, "skipped": 0, "errors": []}
+                )
+                _sync_state["done_buckets"] += 1
+                continue
+
+            matched_pl = by_name.get(name)
+            if matched_pl and matched_pl.get("specialType") == 5:
+                _sync_state["results"].append(
+                    {
+                        "name": name,
+                        "action": "安全拦截",
+                        "added": 0,
+                        "removed": 0,
+                        "skipped": len(track_ids),
+                        "errors": ["禁止修改「我喜欢的音乐」红心源歌单"],
+                    }
+                )
+                _sync_state["done_buckets"] += 1
+                continue
+
+            if matched_pl:
+                pid = matched_pl["id"]
+                if (sp.get("mode") or "replace") == "replace":
+                    res = provider.replace_playlist_tracks(pid, track_ids)
+                    action = f"差量刷新（+{res['added']} / -{res['removed']}）"
+                else:
+                    res = provider.sync_tracks_incremental(pid, track_ids)
+                    action = "增量追加"
+            else:
+                created = provider.create_playlist(name, privacy=bool(sp.get("privacy", True)))
+                pid = created["id"]
+                by_name[name] = {"id": pid, "name": name, "specialType": 0}
+                time.sleep(0.6)
+                res = provider.sync_tracks_incremental(pid, track_ids)
+                action = "新建隐私歌单" if sp.get("privacy", True) else "新建公开歌单"
+
+            _sync_state["results"].append(
+                {
+                    "name": name,
+                    "playlist_id": pid,
+                    "action": action,
+                    "added": res["added"],
+                    "removed": res.get("removed", 0),
+                    "skipped": res["skipped"],
+                    "errors": res["errors"],
+                }
+            )
+            _sync_state["done_buckets"] += 1
+            time.sleep(0.5)
+    except Exception as exc:
+        _sync_state["error"] = str(exc)
+    finally:
+        _sync_state["running"] = False
+        _sync_state["current_bucket"] = None
+        _sync_state["finished_at"] = int(time.time())
+
+
+@app.post("/api/smart_playlists/sync")
+def api_sync_smart_playlists(body: SmartPlaylistSyncBody):
+    status = provider.get_login_status()
+    if not status.get("logged_in"):
+        raise HTTPException(status_code=401, detail="请先登录网易云音乐")
+    all_sps = store.get_smart_playlists()
+    targets = [sp for sp in all_sps if sp["id"] in set(body.ids)] if body.ids else all_sps
+    if not targets:
+        raise HTTPException(status_code=400, detail="没有可同步的智能歌单")
+    with _sync_lock:
+        if _sync_state["running"]:
+            raise HTTPException(status_code=409, detail="已有同步任务正在执行中，请稍候")
+        _sync_state.update(
+            {
+                "running": True,
+                "started_at": int(time.time()),
+                "finished_at": None,
+                "current_bucket": targets[0]["name"],
+                "done_buckets": 0,
+                "total_buckets": len(targets),
+                "results": [],
+                "error": None,
+            }
+        )
+    threading.Thread(target=_run_smart_playlists_worker, args=(targets,), daemon=True).start()
+    return {"ok": True, "count": len(targets)}
+
+
+# ---------- Agent 免 Key 协同精分 ----------
+
+@app.get("/api/agent/export")
+def api_agent_export(
+    scope: str = Query(default="low_confidence"),
+    limit: int = Query(default=80, ge=1, le=300),
+    with_lyrics: bool = Query(default=True),
+):
+    return export_songs_for_agent(scope=scope, limit=limit, with_lyrics=with_lyrics)
+
+
+@app.post("/api/agent/apply")
+def api_agent_apply(body: AgentApplyBody):
+    if not body.items:
+        raise HTTPException(status_code=400, detail="items 不能为空")
+    return apply_agent_classifications(body.items, force_locked=body.force_locked, source_label="agent")

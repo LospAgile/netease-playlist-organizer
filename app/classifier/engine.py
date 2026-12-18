@@ -532,12 +532,22 @@ class PlaylistClassifier:
         bucket_id, _ = self._map_to_bucket(song, language, genre, mood, tags)
         reason = f"{lang_note} · {mood}" if language == "粤语" else f"{language} · {mood} · {genre}"
 
+        if profile is not None:
+            confidence = "high"
+        elif raw_lyric and (genre != "流行" or mood != "温暖抒情"):
+            confidence = "high"
+        elif genre == "流行" and mood == "温暖抒情" and not raw_lyric:
+            confidence = "low"
+        else:
+            confidence = "medium"
+
         return {
             "bucket_id": bucket_id,
             "language": language,
             "mood": mood,
             "genre": genre,
             "tags": tags,
+            "confidence": confidence,
             "source": "rule+lyric" if raw_lyric else "rule",
             "engine_version": self.ENGINE_VERSION,
             "locked": False,
@@ -657,6 +667,7 @@ class PlaylistClassifier:
                             "mood": mood,
                             "genre": genre,
                             "tags": self._detect_tags(song_obj, genre, mood, prof),
+                            "confidence": "high",
                             "source": f"llm:{model}",
                             "engine_version": self.ENGINE_VERSION,
                             "locked": False,
@@ -675,11 +686,14 @@ class PlaylistClassifier:
         lyrics_cache: Dict[str, str],
         use_llm: bool = False,
         only_unclassified: bool = True,
+        target_ids: Optional[set[str]] = None,
     ) -> Dict[str, Dict[str, Any]]:
         merged = dict(existing)
         targets = []
         for s in songs:
             sid = str(s["id"])
+            if target_ids is not None and sid not in target_ids:
+                continue
             prev = merged.get(sid)
             if prev and prev.get("locked"):
                 if not prev.get("language") or not prev.get("mood"):

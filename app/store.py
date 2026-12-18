@@ -6,6 +6,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -33,6 +34,8 @@ class LocalStore:
         self.lyrics_file = self.data_dir / "lyrics_cache.json"
         self.classifications_file = self.data_dir / "classifications.json"
         self.session_file = self.data_dir / "session.json"
+        self.smart_playlists_file = self.data_dir / "smart_playlists.json"
+        self.archaeology_file = self.data_dir / "archaeology_history.json"
 
         # 兼容 v1.x 的 config/llm_config.json 路径，优先读 data/llm_config.json
         self.llm_config_file = self.data_dir / "llm_config.json"
@@ -148,7 +151,8 @@ class LocalStore:
     # ---------- 单歌单缓存（保留兼容） ----------
 
     def playlist_file(self, playlist_id: int | str) -> Path:
-        return self.data_dir / f"playlist_{playlist_id}.json"
+        safe = "".join(ch for ch in str(playlist_id) if ch.isalnum() or ch in ("_", "-"))
+        return self.data_dir / f"playlist_{safe}.json"
 
     def get_playlist(self, playlist_id: int | str) -> Optional[Dict[str, Any]]:
         return self._read_json(self.playlist_file(playlist_id), None)
@@ -156,6 +160,25 @@ class LocalStore:
     def save_playlist(self, playlist_data: Dict[str, Any]) -> None:
         pid = playlist_data["playlist_id"]
         self._write_json(self.playlist_file(pid), playlist_data, private=False)
+
+    def list_local_playlists(self) -> List[Dict[str, Any]]:
+        """列出本地已缓存的单歌单，便于随时快速切换工作区。"""
+        out: List[Dict[str, Any]] = []
+        for path in sorted(self.data_dir.glob("playlist_*.json")):
+            data = self._read_json(path, None)
+            if not isinstance(data, dict):
+                continue
+            songs = data.get("songs") or []
+            out.append(
+                {
+                    "playlist_id": data.get("playlist_id"),
+                    "name": data.get("name") or path.stem,
+                    "track_count": len(songs),
+                    "updated_at": data.get("updated_at") or 0,
+                }
+            )
+        out.sort(key=lambda x: x.get("updated_at") or 0, reverse=True)
+        return out
 
     # ---------- 歌词特征缓存 ----------
 
@@ -196,6 +219,7 @@ class LocalStore:
         entry.update(
             {
                 "source": "manual",
+                "confidence": "high",
                 "locked": True,
                 "reason": reason,
                 "updated_at": int(time.time()),
@@ -204,3 +228,115 @@ class LocalStore:
         all_items[sid] = entry
         self.save_classifications(all_items)
         return entry
+
+    def batch_update_songs(
+        self,
+        song_ids: List[int | str],
+        *,
+        bucket_id: Optional[str] = None,
+        language: Optional[str] = None,
+        mood: Optional[str] = None,
+        genre: Optional[str] = None,
+        lock: bool = True,
+        reason: str = "批量微调",
+    ) -> int:
+        all_items = self.get_classifications()
+        now = int(time.time())
+        updated = 0
+        for raw_id in song_ids:
+            sid = str(raw_id)
+            entry = dict(all_items.get(sid) or {})
+            if bucket_id:
+                entry["bucket_id"] = bucket_id
+            if language:
+                entry["language"] = language
+            if mood:
+                entry["mood"] = mood
+            if genre:
+                entry["genre"] = genre
+            entry.update(
+                {
+                    "source": "manual",
+                    "confidence": "high",
+                    "locked": bool(lock),
+                    "reason": reason,
+                    "updated_at": now,
+                }
+            )
+            all_items[sid] = entry
+            updated += 1
+        if updated:
+            self.save_classifications(all_items)
+        return updated
+
+    def unlock_songs(
+        self, song_ids: Optional[List[int | str]] = None, unlock_all: bool = False
+    ) -> int:
+        all_items = self.get_classifications()
+        targets = None if unlock_all else {str(x) for x in (song_ids or [])}
+        unlocked = 0
+        for sid, entry in all_items.items():
+            if not isinstance(entry, dict) or not entry.get("locked"):
+                continue
+            if unlock_all or (targets is not None and sid in targets):
+                entry["locked"] = False
+                if entry.get("source") == "manual":
+                    entry["source"] = "unlocked"
+                unlocked += 1
+        if unlocked:
+            self.save_classifications(all_items)
+        return unlocked
+
+    # ---------- 自定义智能歌单 ----------
+
+    def get_smart_playlists(self) -> List[Dict[str, Any]]:
+        data = self._read_json(self.smart_playlists_file, [])
+        return data if isinstance(data, list) else []
+
+    def save_smart_playlists(self, items: List[Dict[str, Any]]) -> None:
+        self._write_json(self.smart_playlists_file, items, private=False)
+
+    def upsert_smart_playlist(self, item: Dict[str, Any]) -> Dict[str, Any]:
+        items = self.get_smart_playlists()
+        sp_id = (item.get("id") or "").strip() or f"sp_{uuid.uuid4().hex[:8]}"
+        record = {
+            "id": sp_id,
+            "name": (item.get("name") or "智能歌单").strip(),
+            "filters": item.get("filters") or {},
+            "sort": item.get("sort") or "recent",
+            "limit": item.get("limit"),
+            "privacy": bool(item.get("privacy", True)),
+            "mode": item.get("mode") or "replace",
+            "updated_at": int(time.time()),
+        }
+        replaced = False
+        for i, existing in enumerate(items):
+            if existing.get("id") == sp_id:
+                items[i] = record
+                replaced = True
+                break
+        if not replaced:
+            items.insert(0, record)
+        self.save_smart_playlists(items)
+        return record
+
+    def delete_smart_playlist(self, sp_id: str) -> bool:
+        items = self.get_smart_playlists()
+        new_items = [x for x in items if x.get("id") != sp_id]
+        if len(new_items) == len(items):
+            return False
+        self.save_smart_playlists(new_items)
+        return True
+
+    # ---------- 沉底考古打捞历史 ----------
+
+    def get_archaeology_history(self) -> Dict[str, Any]:
+        data = self._read_json(self.archaeology_file, None)
+        if not isinstance(data, dict):
+            return {"drawn": {}, "last_batch": [], "updated_at": None}
+        data.setdefault("drawn", {})
+        data.setdefault("last_batch", [])
+        return data
+
+    def save_archaeology_history(self, hist: Dict[str, Any]) -> None:
+        self._write_json(self.archaeology_file, hist, private=False)
