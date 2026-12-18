@@ -82,7 +82,7 @@ python3 -m venv .venv
   ```
 - **自然语言 AI DJ 选曲与推送**（支持多选/排除/屏蔽灰歌/智能打散并直推「随心听」）：
   ```bash
-  ./.venv/bin/python scripts/dj_push.py --languages 粤语,国语 --moods 慵懒放松,深夜氛围 --exclude-grey --limit 25 --push
+  ./.venv/bin/python scripts/dj_push.py --languages 粤语,国语 --moods 慵懒放松,暗黑氛围 --tags 深夜氛围 --exclude-grey --limit 25 --push
   ```
 - **无头自动维护**（适合配合定时任务定期同步分类、智能歌单、考古与灰歌待复活）：
   ```bash
