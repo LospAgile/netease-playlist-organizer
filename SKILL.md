@@ -69,8 +69,25 @@ python3 -m venv .venv
 - 登录网易云（扫码、`extension/` 浏览器插件一键同步，或粘贴 `MUSIC_U` Cookie）。
 - 一键勾选全账号多个歌单或粘贴多个链接合并去重，查看重复/变灰/VIP 歌单体检结果。
 - 一键切换 5 套预设分类模板（系统也会按歌单画像给出推荐模板），或在设置中自由增删大类、编辑匹配规则并即时重算。
-- 通过语种、情绪、曲风、场景筛选面板组合找歌，手动修改并锁定单曲标签。
-- 预览差异后增量同步隐私歌单，或把任意筛选组合新建为独立歌单 / 覆写刷新“随心听”。
+- 通过语种、情绪、曲风、场景多选与排除筛选面板组合找歌，批量微调并锁定单曲或按歌手整批修正。
+- 预览移动对齐 / 复制增量模式下的歌单级曲目 Diff 与同歌手打散洗牌排序后再同步；一键导出变灰无版权歌曲为独立的「灰歌待复活」歌单；查看听歌画像大盘、抽取「沉底考古」盲盒或维护自定义智能歌单。
+
+### 4. Agent 进阶协同脚本（免 API Key 精分 / AI DJ / 无头维护）
+
+- **免 API Key 协同精分**（直接利用当前 Agent 模型补全低置信度或模糊曲风曲目）：
+  ```bash
+  ./.venv/bin/python scripts/agent_classify.py export --scope low_confidence --limit 60
+  # 生成 {"items": [{"id": 123, "bucket_id": "...", "language": "...", "mood": "...", "genre": "...", "reason": "..."}]} 后回写：
+  ./.venv/bin/python scripts/agent_classify.py apply -i /path/to/refined.json
+  ```
+- **自然语言 AI DJ 选曲与推送**（支持多选/排除/屏蔽灰歌/智能打散并直推「随心听」）：
+  ```bash
+  ./.venv/bin/python scripts/dj_push.py --languages 粤语,国语 --moods 慵懒放松,深夜氛围 --exclude-grey --limit 25 --push
+  ```
+- **无头自动维护**（适合配合定时任务定期同步分类、智能歌单、考古与灰歌待复活）：
+  ```bash
+  ./.venv/bin/python scripts/auto_sync.py --sync-buckets --mode copy --sort shuffle --sync-smart --archaeology 30 --sync-grey
+  ```
 
 ## 注意事项
 
