@@ -31,7 +31,7 @@ STATIC_DIR = BUNDLE_DIR / "app" / "static"
 store = LocalStore(RUNTIME_DIR, BUNDLE_DIR)
 provider = NeteaseProvider(store.session_file)
 
-app = FastAPI(title="歌单自动整理器 · Netease Playlist Organizer", version="2.0.0")
+app = FastAPI(title="歌单自动整理器 · Netease Playlist Organizer", version="2.1.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 # 仅允许本机页面与浏览器扩展向本地回环端口发起跨域请求（供 Chrome/Edge 插件一键传递登录态）
@@ -1332,7 +1332,7 @@ def index_page():
 @app.get("/api/ping")
 def api_ping():
     """供浏览器插件自动发现正在运行的本地控制台端口。"""
-    return {"ok": True, "app": "netease-playlist-organizer", "version": "2.0.0"}
+    return {"ok": True, "app": "netease-playlist-organizer", "version": "2.1.0"}
 
 
 # ---------- 核心概览、歌单体检与模板接口 ----------
@@ -2629,6 +2629,21 @@ def api_archaeology_draw(body: ArchaeologyDrawBody):
     }
 
 
+def _run_archaeology_sync_worker(body: CustomSyncBody, track_ids: List[int]) -> None:
+    """执行考古歌单同步，仅在同步无报错后记录已抽历史，避免失败或 409 时提前消耗候选池。"""
+    _run_custom_sync_worker(body, track_ids)
+    results = _sync_state.get("results") or []
+    has_err = bool(_sync_state.get("error")) or any(bool(r.get("errors")) for r in results)
+    if not has_err and results:
+        hist = store.get_archaeology_history()
+        now = int(time.time())
+        for sid in track_ids:
+            hist["drawn"][str(sid)] = now
+        hist["last_batch"] = [int(x) for x in track_ids]
+        hist["updated_at"] = now
+        store.save_archaeology_history(hist)
+
+
 @app.post("/api/archaeology/sync")
 def api_archaeology_sync(body: ArchaeologySyncBody):
     status = provider.get_login_status()
@@ -2637,14 +2652,7 @@ def api_archaeology_sync(body: ArchaeologySyncBody):
     if not body.song_ids:
         raise HTTPException(status_code=400, detail="请先抽取考古曲目")
 
-    hist = store.get_archaeology_history()
     now = int(time.time())
-    for sid in body.song_ids:
-        hist["drawn"][str(sid)] = now
-    hist["last_batch"] = [int(x) for x in body.song_ids]
-    hist["updated_at"] = now
-    store.save_archaeology_history(hist)
-
     custom_body = CustomSyncBody(
         playlist_name=body.playlist_name.strip() or "每日考古",
         mode="replace",
@@ -2666,7 +2674,7 @@ def api_archaeology_sync(body: ArchaeologySyncBody):
             }
         )
     threading.Thread(
-        target=_run_custom_sync_worker,
+        target=_run_archaeology_sync_worker,
         args=(custom_body, [int(x) for x in body.song_ids]),
         daemon=True,
     ).start()
