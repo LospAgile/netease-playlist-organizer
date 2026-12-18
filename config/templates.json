@@ -1,0 +1,279 @@
+{
+  "templates": [
+    {
+      "id": "balanced_zh",
+      "name": "华语均衡 5 分法（默认）",
+      "summary": "适合华语为主、兼听港乐民谣和欧美的综合曲库，5 个歌单克制均衡",
+      "buckets": [
+        {
+          "id": "cantonese",
+          "name": "粤语经典",
+          "short_name": "粤语经典",
+          "color": "#f59e0b",
+          "description": "港乐粤语金曲、中生代与新生代纯粤语作品",
+          "rules": { "languages": ["粤语"] }
+        },
+        {
+          "id": "groove_band",
+          "name": "律动与乐队",
+          "short_name": "律动与乐队",
+          "color": "#ec4899",
+          "description": "摇滚乐队、说唱 Hip-Hop、R&B、电音 EDM 与 K-Pop 节奏",
+          "rules": { "genres": ["摇滚与乐队", "说唱与Hip-Hop", "R&B与灵魂", "电音与EDM", "舞曲与K-Pop"] }
+        },
+        {
+          "id": "western_foreign",
+          "name": "欧美与外语",
+          "short_name": "欧美与外语",
+          "color": "#0ea5e9",
+          "description": "欧美流行与原声、日韩抒情与法西香颂",
+          "rules": { "languages": ["英语", "韩语", "日语", "法语", "西班牙语", "泰语", "其他外语"] }
+        },
+        {
+          "id": "folk_indie",
+          "name": "民谣文艺",
+          "short_name": "民谣文艺",
+          "color": "#10b981",
+          "description": "华语民谣、独立女声、爵士轻电子、古风与纯音乐",
+          "rules": { "genres": ["民谣与独立", "古风与国风", "纯音乐与器乐", "爵士与轻电子", "乡村与蓝调"] }
+        },
+        {
+          "id": "mandarin_ballad",
+          "name": "华语抒情",
+          "short_name": "华语抒情",
+          "color": "#6366f1",
+          "description": "国语流行情歌、伤感与温暖抒情、华语影视剧金曲",
+          "rules": { "fallback": true }
+        }
+      ]
+    },
+    {
+      "id": "mood_genre_8",
+      "name": "氛围与流派 8 分法",
+      "summary": "适合曲风丰富或欧美占比高的歌单：说唱节奏、电音高能、暗黑氛围、开车律动、轻快日常、深情伤感、沉底重温、慵懒工作",
+      "buckets": [
+        {
+          "id": "flow",
+          "name": "说唱节奏",
+          "short_name": "说唱节奏",
+          "color": "#f97316",
+          "description": "欧美与华语说唱、Hip-Hop、Trap（如 NF、Metro Boomin、Travis Scott）",
+          "rules": { "genres": ["说唱与Hip-Hop"] }
+        },
+        {
+          "id": "energy",
+          "name": "电音高能",
+          "short_name": "电音高能",
+          "color": "#eab308",
+          "description": "电音、EDM、House、Future Bass 与高能混音（如 ILLENIUM、Vicetone）",
+          "rules": { "genres": ["电音与EDM"] }
+        },
+        {
+          "id": "midnight",
+          "name": "暗黑氛围",
+          "short_name": "暗黑氛围",
+          "color": "#7c3aed",
+          "description": "暗黑氛围、深夜微醺、Alternative R&B（如 The Weeknd、DPR IAN）",
+          "rules": { "moods": ["暗黑氛围"] }
+        },
+        {
+          "id": "drive",
+          "name": "开车律动",
+          "short_name": "开车律动",
+          "color": "#ef4444",
+          "description": "节奏感强、摇滚乐队、动感舞曲，适合开车提神（如 Imagine Dragons、Max Oazo）",
+          "rules": { "genres": ["摇滚与乐队", "舞曲与K-Pop"], "moods": ["燃向动感"] }
+        },
+        {
+          "id": "sunny",
+          "name": "轻快日常",
+          "short_name": "轻快日常",
+          "color": "#f59e0b",
+          "description": "轻快、欢快、阳光日常流行（如 JVKE、Bazzi、Dua Lipa）",
+          "rules": { "moods": ["轻快日常"] }
+        },
+        {
+          "id": "blue",
+          "name": "深情伤感",
+          "short_name": "深情伤感",
+          "color": "#3b82f6",
+          "description": "伤感、低落、深情催泪情歌（如 Sam Smith、Flora Cash）",
+          "rules": { "moods": ["深情伤感"] }
+        },
+        {
+          "id": "memories",
+          "name": "沉底重温",
+          "short_name": "沉底重温",
+          "color": "#64748b",
+          "description": "收藏已久、值得重温的早期曲目与怀旧金曲",
+          "rules": { "tags": ["沉底老歌", "怀旧金曲"] }
+        },
+        {
+          "id": "chill",
+          "name": "慵懒工作",
+          "short_name": "慵懒工作",
+          "color": "#10b981",
+          "description": "慵懒、放松、舒缓流行、爵士轻电子、Lo-Fi 与纯音乐，适合工作学习",
+          "rules": { "moods": ["慵懒放松"], "genres": ["爵士与轻电子", "纯音乐与器乐", "民谣与独立", "R&B与灵魂"], "fallback": true }
+        }
+      ]
+    },
+    {
+      "id": "western_focus",
+      "name": "欧美与节奏细分版",
+      "summary": "把说唱、EDM 电音、暗黑 R&B、摇滚乐队、欧美流行原声和华语清楚拆开",
+      "buckets": [
+        {
+          "id": "west_hiphop",
+          "name": "说唱与 Hip-Hop",
+          "short_name": "说唱Hip-Hop",
+          "color": "#f97316",
+          "description": "欧美与华语 Hip-Hop、Trap、Boom Bap 说唱",
+          "rules": { "genres": ["说唱与Hip-Hop"] }
+        },
+        {
+          "id": "west_edm",
+          "name": "电音与 EDM",
+          "short_name": "电音EDM",
+          "color": "#eab308",
+          "description": "EDM、House、Future Bass、Phonk 与高能 Remix",
+          "rules": { "genres": ["电音与EDM"] }
+        },
+        {
+          "id": "west_rnb_dark",
+          "name": "暗黑氛围与 R&B",
+          "short_name": "暗黑R&B",
+          "color": "#7c3aed",
+          "description": "R&B、Neo-Soul、深夜迷幻与暗黑氛围感作品",
+          "rules": { "genres": ["R&B与灵魂"], "moods": ["暗黑氛围"] }
+        },
+        {
+          "id": "west_rock",
+          "name": "摇滚与乐队",
+          "short_name": "摇滚乐队",
+          "color": "#ef4444",
+          "description": "欧美与华语乐队、摇滚、另类独立与现场感曲目",
+          "rules": { "genres": ["摇滚与乐队"] }
+        },
+        {
+          "id": "west_pop",
+          "name": "欧美流行与原声",
+          "short_name": "欧美流行",
+          "color": "#0ea5e9",
+          "description": "欧美流行、乡村原声、轻快日常与欧美抒情",
+          "rules": { "languages": ["英语", "法语", "西班牙语"] }
+        },
+        {
+          "id": "chinese_asian",
+          "name": "华语与日韩精选",
+          "short_name": "华语日韩",
+          "color": "#6366f1",
+          "description": "国语、粤语、日韩流行、民谣与纯音乐",
+          "rules": { "fallback": true }
+        }
+      ]
+    },
+    {
+      "id": "acg_gaming",
+      "name": "二次元与游戏原声版",
+      "summary": "适合常听动漫、游戏 OST、日音 V 家以及华语欧美的听众",
+      "buckets": [
+        {
+          "id": "acg_jp",
+          "name": "二次元与日音",
+          "short_name": "二次元日音",
+          "color": "#f43f5e",
+          "description": "动漫主题曲、J-Pop、VOCALOID 与日系摇滚",
+          "rules": { "languages": ["日语"], "tags": ["二次元/游戏"] }
+        },
+        {
+          "id": "ost_inst",
+          "name": "游戏原声与纯音乐",
+          "short_name": "原声纯音",
+          "color": "#10b981",
+          "description": "纯音乐器乐、影视剧与游戏背景配乐",
+          "rules": { "languages": ["无歌词"], "genres": ["纯音乐与器乐"], "tags": ["影视OST"] }
+        },
+        {
+          "id": "kpop_dance",
+          "name": "K-Pop 与电音高燃",
+          "short_name": "韩流高燃",
+          "color": "#ec4899",
+          "description": "韩流舞曲、EDM 电音与强节奏提神曲目",
+          "rules": { "languages": ["韩语"], "genres": ["舞曲与K-Pop", "电音与EDM"], "moods": ["燃向动感"] }
+        },
+        {
+          "id": "western_pick",
+          "name": "欧美精选",
+          "short_name": "欧美精选",
+          "color": "#0ea5e9",
+          "description": "欧美流行、说唱、R&B 与外语小众曲目",
+          "rules": { "languages": ["英语", "法语", "西班牙语", "其他外语"] }
+        },
+        {
+          "id": "chinese_all",
+          "name": "华语流行与民谣",
+          "short_name": "华语流行",
+          "color": "#6366f1",
+          "description": "国语、粤语、古风与华语民谣",
+          "rules": { "fallback": true }
+        }
+      ]
+    },
+    {
+      "id": "mood_scene",
+      "name": "纯情绪场景 6 分法",
+      "summary": "完全打破语种界限，直接按暗黑深夜、燃向开车、轻快日常、深情伤感、慵懒工作、温暖抒情拆歌",
+      "buckets": [
+        {
+          "id": "mood_midnight",
+          "name": "深夜暗黑氛围",
+          "short_name": "深夜暗黑",
+          "color": "#7c3aed",
+          "description": "深夜微醺、暗黑 R&B、迷幻氛围与独处放空",
+          "rules": { "moods": ["暗黑氛围"] }
+        },
+        {
+          "id": "mood_energy",
+          "name": "燃向开车高能",
+          "short_name": "燃向开车",
+          "color": "#ef4444",
+          "description": "电音、热血摇滚、说唱与强节奏，适合开车与运动",
+          "rules": { "moods": ["燃向动感"] }
+        },
+        {
+          "id": "mood_sunny",
+          "name": "轻快日常阳光",
+          "short_name": "轻快日常",
+          "color": "#f59e0b",
+          "description": "通勤好心情、甜美欢快与阳光流行",
+          "rules": { "moods": ["轻快日常"] }
+        },
+        {
+          "id": "mood_blue",
+          "name": "深情伤感低落",
+          "short_name": "深情伤感",
+          "color": "#3b82f6",
+          "description": "低落 emo、失恋怀旧与催泪走心情歌",
+          "rules": { "moods": ["深情伤感"] }
+        },
+        {
+          "id": "mood_chill",
+          "name": "慵懒放松工作",
+          "short_name": "慵懒工作",
+          "color": "#10b981",
+          "description": "Lo-Fi 轻电子、爵士、民谣与纯音乐，适合工作学习",
+          "rules": { "moods": ["慵懒放松"] }
+        },
+        {
+          "id": "mood_warm",
+          "name": "温暖抒情陪伴",
+          "short_name": "温暖抒情",
+          "color": "#6366f1",
+          "description": "温柔治愈、浪漫陪伴与耐听抒情金曲",
+          "rules": { "fallback": true }
+        }
+      ]
+    }
+  ]
+}

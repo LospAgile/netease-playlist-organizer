@@ -6,35 +6,35 @@
   "buckets": [
     {
       "id": "mandarin_ballad",
-      "name": "· 华语抒情",
+      "name": "华语抒情",
       "short_name": "华语抒情",
       "color": "#6366f1",
       "description": "国语流行情歌、伤感与治愈抒情、华语影视剧金曲"
     },
     {
       "id": "folk_indie",
-      "name": "· 民谣文艺",
+      "name": "民谣文艺",
       "short_name": "民谣文艺",
       "color": "#10b981",
       "description": "华语民谣、独立女声、文艺小清新与轻叙事作品"
     },
     {
       "id": "cantonese",
-      "name": "· 粤语经典",
+      "name": "粤语经典",
       "short_name": "粤语经典",
       "color": "#f59e0b",
       "description": "港乐粤语金曲、中生代与新生代纯粤语作品"
     },
     {
       "id": "groove_band",
-      "name": "· 律动与乐队",
+      "name": "律动与乐队",
       "short_name": "律动与乐队",
       "color": "#ec4899",
       "description": "旋律摇滚乐队、华语/欧美 R&B 律动、轻快舞曲与 K-Pop 节奏"
     },
     {
       "id": "western_foreign",
-      "name": "· 欧美与外语",
+      "name": "欧美与外语",
       "short_name": "欧美与外语",
       "color": "#0ea5e9",
       "description": "欧美流行与乡村原声吉他、治愈小调、日韩抒情与法西香颂"
