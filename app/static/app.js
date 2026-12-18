@@ -59,6 +59,7 @@ const state = {
   syncSort: 'recent',
   syncPrivacy: true,
   syncPlan: [],
+  syncNameDrafts: {},
   healthData: null,
   healthTab: 'grey',
   analyticsData: null,
@@ -100,7 +101,13 @@ function escapeHtml(str) {
 }
 
 function escapeJs(str) {
-  return String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  return String(str ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r?\n/g, ' ');
 }
 
 function showToast(msg) {
@@ -159,9 +166,12 @@ async function loadOverview() {
   // 账号区域
   const accArea = document.getElementById('accountArea');
   if (data.account && data.account.logged_in) {
+    const avatarHtml = data.account.avatar_url
+      ? `<img src="${escapeHtml(data.account.avatar_url)}" alt="" />`
+      : '';
     accArea.innerHTML = `
       <div class="account-chip">
-        <img src="${escapeHtml(data.account.avatar_url || '')}" alt="" />
+        ${avatarHtml}
         <span class="acc-name">${escapeHtml(data.account.nickname || '已登录')}</span>
         <button class="acc-logout" onclick="logoutNetease()">退出</button>
       </div>`;
@@ -1620,11 +1630,21 @@ function closeSyncModal() {
 async function openSyncModal() {
   if (!ensureLoggedIn()) return;
   state.syncPrivacy = state.overview.default_privacy !== false;
+  state.syncNameDrafts = {};
   openModal('syncModal');
   await refreshSyncPreview();
 }
 
+function captureSyncNameDrafts() {
+  document.querySelectorAll('.sync-name-input').forEach((inp) => {
+    const bid = inp.getAttribute('data-bucket-id');
+    const val = inp.value.trim();
+    if (bid && val) state.syncNameDrafts[bid] = val;
+  });
+}
+
 async function refreshSyncPreview() {
+  captureSyncNameDrafts();
   const body = document.getElementById('syncModalBody');
   const btn = document.getElementById('confirmSyncBtn');
   const selWrap = document.getElementById('syncSelectAllWrap');
@@ -1682,7 +1702,7 @@ async function refreshSyncPreview() {
             <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:0;">
               <input type="checkbox" class="sync-bucket-cb" value="${escapeHtml(p.bucket_id)}" checked onchange="updateSyncSelectAllState()" />
               <div style="flex:1;min-width:0;">
-                <input type="text" class="sync-name-input" data-bucket-id="${escapeHtml(p.bucket_id)}" value="${escapeHtml(p.name)}"
+                <input type="text" class="sync-name-input" data-bucket-id="${escapeHtml(p.bucket_id)}" value="${escapeHtml(state.syncNameDrafts[p.bucket_id] || p.name)}" oninput="state.syncNameDrafts['${escapeJs(p.bucket_id)}']=this.value.trim()"
                   style="width:100%;max-width:240px;height:29px;padding:0 8px;border:1px solid var(--border);border-radius:6px;font-size:13.5px;font-weight:600;" />
                 <div style="font-size:12px;color:var(--ink-muted);margin-top:2px;">
                   ${p.action === 'create' ? (state.syncPrivacy ? '将新建隐私歌单' : '将新建公开歌单') : `复用已有歌单（现有 ${p.existing_count} 首）`}
@@ -1740,6 +1760,18 @@ function updateSyncSelectAllState() {
 async function executeSync() {
   const checked = [...document.querySelectorAll('.sync-bucket-cb:checked:not(:disabled)')].map((el) => el.value);
   if (!checked.length) return;
+  if (state.syncMode === 'move') {
+    const checkedSet = new Set(checked);
+    const totalRemove = (state.syncPlan || [])
+      .filter((p) => !p.blocked && checkedSet.has(p.bucket_id))
+      .reduce((acc, p) => acc + (p.will_remove || 0), 0);
+    if (totalRemove > 0) {
+      const ok = window.confirm(
+        `移动对齐模式将从已选目标歌单中移出共 ${totalRemove} 首不在当前分类里的旧歌（原「我喜欢的音乐」不受影响），确认继续吗？`
+      );
+      if (!ok) return;
+    }
+  }
   const nameOverrides = {};
   document.querySelectorAll('.sync-name-input').forEach((inp) => {
     const bid = inp.getAttribute('data-bucket-id');
