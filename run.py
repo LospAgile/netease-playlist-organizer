@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""跨平台一键启动入口：自动避开占用端口、启动本地 Web 控制台并打开浏览器。"""
+"""跨平台一键启动入口（同时支持源码运行与 PyInstaller 单文件打包运行）。"""
 from __future__ import annotations
 
 import argparse
@@ -10,9 +10,10 @@ import webbrowser
 
 import uvicorn
 
+from app.server import app as fastapi_app
+
 
 def _find_available_port(host: str, preferred_port: int, max_tries: int = 20) -> int:
-    """检测首选端口是否可用，若被占用则自动顺延寻找空闲端口。"""
     for offset in range(max_tries):
         port = preferred_port + offset
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -45,11 +46,12 @@ def main() -> None:
         print(f"提示：默认端口 {args.port} 已被占用，已自动切换至空闲端口 {port}")
 
     url = f"http://{args.host}:{port}"
-    print(f"歌单自动整理器正在启动：{url}")
+    print(f"歌单自动整理器 v2.0 正在启动：{url}")
     if not args.no_browser:
         threading.Thread(target=_open_browser_later, args=(url,), daemon=True).start()
 
-    uvicorn.run("app.server:app", host=args.host, port=port, reload=False)
+    # 直接传 app 对象而非模块字符串，确保 PyInstaller 冻结打包后 100% 稳定启动
+    uvicorn.run(fastapi_app, host=args.host, port=port, reload=False)
 
 
 if __name__ == "__main__":

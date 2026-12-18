@@ -1,25 +1,23 @@
 ---
 name: netease-playlist-organizer
 description: >-
-  Analyze, classify, and organize NetEase Cloud Music playlists (especially large
-  "Liked Songs / 我喜欢的音乐" collections) by language, mood, genre, and scene,
-  then launch a local interactive web console for faceted filtering, manual tuning,
-  and safe incremental syncing back to private NetEase playlists. Use when the user
-  wants to analyze their NetEase playlist taste, declutter liked songs without making
-  their profile messy, filter songs by combined criteria (e.g., lively Korean or
-  lively Mandarin songs), rediscover dusty old favorites, or sync organized playlists
-  to NetEase Cloud Music.
+  Analyze, merge, deduplicate, classify, and organize one or multiple NetEase Cloud
+  Music playlists (including "Liked Songs / 我喜欢的音乐" and self-created playlists) by
+  language, mood, genre, and scene, with switchable classification templates, custom
+  buckets, unavailable/VIP track health checks, a browser extension for one-click
+  cookie login, and safe incremental syncing back to private NetEase playlists.
 ---
 
 # 网易云歌单自动整理 Skill
 
-用于分析和整理网易云音乐歌单（尤其是长期只点喜欢、未手动归类的“我喜欢的音乐”）。支持把歌单整理成 5 个克制的隐私歌单，并在本地网页里按语种、情绪、曲风、场景自由组合筛选，再增量同步回网易云。
+用于分析和整理网易云音乐歌单（支持“我喜欢的音乐”以及全账号任意多个自建歌单的合并去重与体检）。内置 4 套预设分类模板并支持自由增删自定义大类，在本地网页里按语种、情绪、曲风、场景自由组合筛选，再安全增量同步回网易云隐私歌单。
 
 ## 适用场景
 
-- 分析歌单里主要是什么类型的歌（语种、曲风、年代、常听歌手、沉底老歌）。
-- 把杂乱的红心歌单拆成几个简洁的大类歌单，同时保持主页干净不花哨。
-- 临时按组合找歌听（例如韩语活泼的歌、中文活泼的歌、粤语伤感、沉底民谣），并同步到手机端收听。
+- 分析单个或多个歌单里主要是什么类型的歌（语种、曲风、年代、常听歌手、沉底老歌、变灰与 VIP 歌曲统计）。
+- 把分散在红心歌单和多个自建歌单里的歌合并去重，拆成几个干净的隐私歌单，不把个人主页弄花哨。
+- 根据听歌偏好切换 5 套精细分类模板（华语均衡 5 分法、氛围与流派 8 分法、欧美节奏细分、二次元与游戏原声、纯情绪场景 6 分法），或自定义增删大类及匹配规则。
+- 临时按组合找歌听（例如深夜暗黑氛围、适合开车、工作学习、韩语轻快日常、粤语伤感、沉底民谣），直接建歌单或刷进“随心听”。
 
 ## 执行步骤
 
@@ -39,21 +37,21 @@ python3 -m venv .venv
 ./.venv/bin/python -m pip install -r requirements.txt
 ```
 
-### 2. 拉取并分析歌单
+### 2. 拉取并分析单个或多个歌单
 
-获取用户的网易云歌单分享链接（含 `163cn.tv` 短链）或歌单 ID，使用 `.venv` 内的 Python 运行 [analyze_playlist.py](./scripts/analyze_playlist.py)：
+获取用户的网易云歌单分享链接（支持 `163cn.tv` 短链、普通链接或纯数字 ID，可一次传入多个合并去重），使用 `.venv` 内的 Python 运行 [analyze_playlist.py](./scripts/analyze_playlist.py)：
 
 ```bash
 # Windows (PowerShell)
-.\.venv\Scripts\python.exe scripts/analyze_playlist.py "https://music.163.com/playlist?id=<PLAYLIST_ID>"
+.\.venv\Scripts\python.exe scripts/analyze_playlist.py "https://music.163.com/playlist?id=<ID_1>" "https://music.163.com/playlist?id=<ID_2>"
 
 # macOS / Linux
-./.venv/bin/python scripts/analyze_playlist.py "https://music.163.com/playlist?id=<PLAYLIST_ID>"
+./.venv/bin/python scripts/analyze_playlist.py "https://music.163.com/playlist?id=<ID_1>" "https://music.163.com/playlist?id=<ID_2>"
 ```
 
-脚本会拉取全部曲目元数据、对港乐及双语曲目补齐歌词特征、完成语种/情绪/曲风/场景标注，并输出统计结果。根据真实数据向用户汇报歌单构成，再确认分类偏好。
+脚本会拉取全部曲目元数据与播放权限（识别变灰/VIP 曲目）、自动合并去重、对港乐及双语曲目补齐歌词特征、基于 350+ 歌手画像与版本特征完成精细四维标注（11 曲风、6 情绪、8 场景），并输出统计结果与 `recommended_template` 智能模板建议。根据真实数据向用户汇报歌单构成；如果用户的欧美/说唱/电音/二次元占比高，应主动建议切换到「氛围与流派 8 分法」等更适配的模板，或通过 `POST /api/config/buckets` 为用户量身定制分类方案，避免把上千首外语歌全堆在默认欧美大类里。
 
-如果用户的红心歌单设为私密导致未登录时拉取为空，直接跳到第 3 步启动本地页面，让用户先在页面右上角登录，再点“一键导入我的「我喜欢的音乐」”。
+如果用户的歌单设为私密导致未登录时拉取为空，直接跳到第 3 步启动本地页面，让用户先在页面右上角登录（或用配套浏览器插件 `extension/` 一键传登录态），再通过「选择 / 合并歌单」勾选全账号自建歌单导入。
 
 ### 3. 后台启动本地网页控制台
 
@@ -67,15 +65,17 @@ python3 -m venv .venv
 ./.venv/bin/python run.py --port 8765 --no-browser &
 ```
 
-启动后请求 `GET http://127.0.0.1:8765/api/overview`（或实际顺延后的端口）确认服务已就绪，再将地址提供给用户。用户在浏览器打开页面后可以：
-- 查看 5 个固定大类，或通过语种、情绪、曲风、场景筛选面板组合找歌，并手动修改锁定单曲标签。
-- 通过新版 `type=3` 扫码或粘贴 `MUSIC_U` Cookie 登录网易云。
-- 预览差异后增量同步 5 个固定隐私歌单，或把任意筛选组合新建为独立歌单 / 覆写刷新“· 随心听”隐私歌单。
+启动后请求 `GET http://127.0.0.1:8765/api/ping` 或 `/api/overview`（或实际顺延后的端口）确认服务已就绪，再将地址提供给用户。用户在浏览器打开页面后可以：
+- 登录网易云（扫码、`extension/` 浏览器插件一键同步，或粘贴 `MUSIC_U` Cookie）。
+- 一键勾选全账号多个歌单或粘贴多个链接合并去重，查看重复/变灰/VIP 歌单体检结果。
+- 一键切换 5 套预设分类模板（系统也会按歌单画像给出推荐模板），或在设置中自由增删大类、编辑匹配规则并即时重算。
+- 通过语种、情绪、曲风、场景筛选面板组合找歌，手动修改并锁定单曲标签。
+- 预览差异后增量同步隐私歌单，或把任意筛选组合新建为独立歌单 / 覆写刷新“随心听”。
 
 ## 注意事项
 
 1. 不要修改或删除用户原本的“我喜欢的音乐”（`specialType == 5`）。
-2. 登录凭证仅保存在本地 `data/session.json`，可选的 LLM API Key 仅保存在 `config/llm_config.json`，运行时配置保存在 `data/buckets_config.json`（不修改 Git 跟踪的 `config/buckets.json`）。
+2. 登录凭证仅保存在本地 `data/session.json`，可选的 LLM API Key 仅保存在 `data/llm_config.json`，运行时分类配置保存在 `data/buckets_config.json`，合并工作区保存在 `data/workspace.json`（不修改 Git 跟踪的 `config/buckets.json` 与 `config/templates.json`）。
 3. 网易云请求默认不走系统代理（免疫 SOCKS5 代理报错与海外节点风控）；如需显式走环境代理，可设置环境变量 `NETEASE_USE_ENV_PROXY=1`。
 
-更多架构和扩展说明见 [architecture.md](./references/architecture.md)。
+更多架构、免环境打包和扩展说明见 [architecture.md](./references/architecture.md)。

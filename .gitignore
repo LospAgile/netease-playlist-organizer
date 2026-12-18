@@ -3,9 +3,13 @@ data/
 config/llm_config.json
 session.json
 
-# Python 虚拟环境与缓存
+# Python 虚拟环境、打包产物与缓存
 .venv/
 venv/
+build/
+dist/
+release_pkg/
+*.spec
 __pycache__/
 *.py[cod]
 *$py.class
