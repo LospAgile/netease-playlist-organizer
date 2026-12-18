@@ -168,12 +168,13 @@ def main() -> None:
         picked = smart_shuffle_items(fresh)[: args.archaeology]
         picked_ids = [it["id"] for it in picked]
         res = _sync_named_playlist(by_name, args.archaeology_name, picked_ids, mode="replace", privacy=True)
-        now = int(time.time())
-        for sid in picked_ids:
-            hist["drawn"][str(sid)] = now
-        hist["last_batch"] = picked_ids
-        hist["updated_at"] = now
-        store.save_archaeology_history(hist)
+        if res.get("action") != "安全拦截" and not res.get("errors") and picked_ids:
+            now = int(time.time())
+            for sid in picked_ids:
+                hist["drawn"][str(sid)] = now
+            hist["last_batch"] = picked_ids
+            hist["updated_at"] = now
+            store.save_archaeology_history(hist)
         report["archaeology"] = {**res, "count": len(picked_ids)}
 
     if args.sync_grey:
