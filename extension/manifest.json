@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "网易云歌单整理助手 · 一键登录桥接",
+  "version": "2.0.0",
+  "description": "自动读取已登录的网易云网页版登录态并安全传给本机歌单整理控制台，告别 F12 手动复制 Cookie 与扫码风控。",
+  "permissions": ["cookies", "tabs"],
+  "host_permissions": [
+    "https://music.163.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "一键连接本地歌单整理器"
+  }
+}
