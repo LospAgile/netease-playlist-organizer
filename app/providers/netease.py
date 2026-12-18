@@ -299,10 +299,35 @@ class NeteaseProvider(MusicProvider):
                 raise RuntimeError(
                     f"拉取歌曲详情第 {i // batch_size + 1} 批失败（code={batch_json.get('code')}）：{msg}"
                 )
+            priv_by_id = {
+                p.get("id"): p
+                for p in (batch_json.get("privileges") or [])
+                if p.get("id") is not None
+            }
             for s in batch_json.get("songs") or []:
+                sid = s.get("id")
+                priv = priv_by_id.get(sid) or {}
+                # 网易云匿名请求下正常可播 VIP 曲也可能返回 st=-100（但 subp=1）；
+                # 真正下架/无版权变灰特征：st == -200，或 noCopyrightRcmd 非空，或 st < 0 且 subp/pl/cp 全为 0
+                st_val = priv.get("st", 0)
+                subp_val = priv.get("subp", 1)
+                pl_val = priv.get("pl", 0)
+                cp_val = priv.get("cp", 0)
+                fee_val = s.get("fee", 0)
+                is_unavailable = (
+                    (st_val == -200)
+                    or bool(s.get("noCopyrightRcmd"))
+                    or (st_val < 0 and subp_val == 0 and pl_val == 0 and cp_val == 0)
+                )
+                if is_unavailable:
+                    playable = "unavailable"
+                elif fee_val in (1, 4):
+                    playable = "vip"
+                else:
+                    playable = "ok"
                 songs.append(
                     {
-                        "id": s.get("id"),
+                        "id": sid,
                         "name": s.get("name"),
                         "artists": [
                             a.get("name") for a in (s.get("ar") or []) if a.get("name")
@@ -316,7 +341,8 @@ class NeteaseProvider(MusicProvider):
                         "pop": s.get("pop"),
                         "alia": s.get("alia") or [],
                         "tns": s.get("tns") or [],
-                        "fee": s.get("fee"),
+                        "fee": fee_val,
+                        "playable": playable,
                     }
                 )
             if i + batch_size < len(track_ids):
